@@ -94,6 +94,47 @@ async function run() {
   assert.equal(settings.status, 200);
   console.log('✓ Alerts, Maintenance, Reports (JSON + CSV), Settings');
 
+  // 7. Design Studio CRUD + Versioning + Duplicate + Register Twin
+  const designs = await jsonReq('/designs');
+  assert.equal(designs.status, 200);
+  assert.ok(designs.data.length >= 1);
+
+  const createdDesign = await jsonReq('/designs', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Test Parametric Servo',
+      workflow: 'motor',
+      motorTemplateId: 'special-servo',
+      params: { housingLength: 190, housingDia: 140, finCount: 0, shaftDia: 22 },
+      specs: { powerKw: 1.5, ratedRpm: 3000 }
+    })
+  });
+  assert.equal(createdDesign.status, 201);
+  const dsnId = createdDesign.data.id;
+
+  const updDesign = await jsonReq(`/designs/${dsnId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ name: 'Test Parametric Servo v2' })
+  });
+  assert.equal(updDesign.status, 200);
+  assert.equal(updDesign.data.version, 2);
+
+  const dupDesign = await jsonReq(`/designs/${dsnId}/duplicate`, { method: 'POST' });
+  assert.equal(dupDesign.status, 201);
+
+  const regTwin = await jsonReq(`/designs/${dsnId}/register-twin`, {
+    method: 'POST',
+    body: JSON.stringify({ location: 'Test Bay' })
+  });
+  assert.equal(regTwin.status, 200);
+  assert.ok(regTwin.data.machine.designId === dsnId);
+
+  // Clean up test records
+  await jsonReq(`/machines/${regTwin.data.machine.id}`, { method: 'DELETE' });
+  await jsonReq(`/designs/${dupDesign.data.id}`, { method: 'DELETE' });
+  await jsonReq(`/designs/${dsnId}`, { method: 'DELETE' });
+  console.log('✓ Design Studio CRUD + Versioning + Duplicate + Register Digital Twin');
+
   console.log('\nALL INTEGRATION TESTS PASSED!');
 }
 

@@ -2,6 +2,8 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, Html, ContactShadows, Grid, Sparkles } from '@react-three/drei';
 import * as THREE from 'three';
+import ParametricMotorMesh from './ParametricMotorMesh';
+import MachineAssemblyMesh from './MachineAssemblyMesh';
 
 function heatToColor(heat = 0.1) {
   if (heat >= 0.78) return new THREE.Color('#ef4444');
@@ -383,7 +385,7 @@ function AdvancedMotorAssembly({ telemetry, onSelectComponent, xrayMode, explode
   );
 }
 
-export default function MotorTwin3D({ telemetry, onSelectComponent }) {
+export default function MotorTwin3D({ telemetry, onSelectComponent, designConfig = null }) {
   const [xrayMode, setXrayMode] = useState(false);
   const [exploded, setExploded] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
@@ -470,13 +472,30 @@ export default function MotorTwin3D({ telemetry, onSelectComponent }) {
 
         <CameraRig preset={camPreset} controlsRef={controlsRef} />
 
-        <AdvancedMotorAssembly
-          telemetry={telemetry}
-          onSelectComponent={onSelectComponent}
-          xrayMode={xrayMode}
-          exploded={exploded}
-          holoShell={holoShell}
-        />
+        {designConfig?.workflow === 'machine' && designConfig?.assembly?.length ? (
+          <MachineAssemblyMesh
+            assembly={designConfig.assembly}
+            motorParams={designConfig.params || {}}
+            telemetry={telemetry}
+            onSelectMotorComponent={onSelectComponent}
+            viewMode={exploded ? 'exploded' : xrayMode ? 'cutaway' : 'normal'}
+          />
+        ) : designConfig?.params ? (
+          <ParametricMotorMesh
+            params={designConfig.params}
+            telemetry={telemetry}
+            onSelectComponent={onSelectComponent}
+            viewMode={exploded ? 'exploded' : xrayMode ? 'cutaway' : 'normal'}
+          />
+        ) : (
+          <AdvancedMotorAssembly
+            telemetry={telemetry}
+            onSelectComponent={onSelectComponent}
+            xrayMode={xrayMode}
+            exploded={exploded}
+            holoShell={holoShell}
+          />
+        )}
 
         <GlslFluxField heat={maxHeat} active={holoShell} />
         <LaserScanPlane active={holoShell} />

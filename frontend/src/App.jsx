@@ -4,7 +4,7 @@ import {
   Activity, Box, Cpu, Factory, BrainCircuit, Bell, Wrench,
   FileBarChart2, Settings as SettingsIcon, ShieldAlert, RotateCcw,
   Zap, Thermometer, Gauge, Plus, Trash2, CheckCircle2, Download,
-  Sliders, Radio, Menu, X, ArrowUpRight, Sparkles
+  Sliders, Radio, Menu, X, ArrowUpRight, Sparkles, Layers
 } from 'lucide-react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip
@@ -14,10 +14,12 @@ import TelemetryCharts from './components/charts/TelemetryCharts';
 import GlassCard from './components/common/GlassCard';
 
 const MotorTwin3D = lazy(() => import('./components/3d/MotorTwin3D'));
+const DesignStudio = lazy(() => import('./components/studio/DesignStudio'));
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', icon: Factory },
   { id: 'twin', label: '3D Digital Twin', icon: Box },
+  { id: 'studio', label: 'Design Studio', icon: Layers },
   { id: 'monitoring', label: 'Live Monitoring', icon: Activity },
   { id: 'fleet', label: 'Machine Fleet', icon: Cpu },
   { id: 'ai', label: 'AI Diagnostics', icon: BrainCircuit },
@@ -49,21 +51,24 @@ export default function App() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [loginForm, setLoginForm] = useState({ email: 'admin@nexustwin.ai', password: '' });
   const [loginError, setLoginError] = useState('');
+  const [designs, setDesigns] = useState([]);
 
   const loadInitialData = async () => {
     try {
-      const [mList, aList, mntList, rep, setData] = await Promise.all([
+      const [mList, aList, mntList, rep, setData, dsnList] = await Promise.all([
         api.getMachines(),
         api.getAlerts(),
         api.getMaintenance(),
         api.getReportSummary(),
-        api.getSettings()
+        api.getSettings(),
+        api.getDesigns().catch(() => [])
       ]);
       setMachines(mList);
       setAlerts(aList);
       setMaintenance(mntList);
       setReportSummary(rep);
       setSettings(setData);
+      setDesigns(dsnList);
       if (mList.length && !mList.find((m) => m.id === selectedId)) {
         setSelectedId(mList[0].id);
       }
@@ -473,6 +478,7 @@ export default function App() {
                         <Suspense fallback={<TwinLoader />}>
                           <MotorTwin3D
                             telemetry={live}
+                            designConfig={selectedMachine?.designConfig}
                             onSelectComponent={(comp) => {
                               handleAskCopilot(comp);
                               setActiveTab('twin');
@@ -522,7 +528,7 @@ export default function App() {
                   <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
                     <div className="lg:col-span-3 h-[600px]">
                       <Suspense fallback={<TwinLoader />}>
-                        <MotorTwin3D telemetry={live} onSelectComponent={handleAskCopilot} />
+                        <MotorTwin3D telemetry={live} designConfig={selectedMachine?.designConfig} onSelectComponent={handleAskCopilot} />
                       </Suspense>
                     </div>
                     <GlassCard className="p-4 max-h-[600px] overflow-y-auto flex flex-col justify-between space-y-3">
@@ -615,6 +621,24 @@ export default function App() {
                       </div>
                     </GlassCard>
                   </div>
+                )}
+
+                {/* 2B. INDUSTRIAL DESIGN STUDIO */}
+                {activeTab === 'studio' && (
+                  <Suspense fallback={<TwinLoader />}>
+                    <DesignStudio
+                      designs={designs}
+                      onDesignsChange={setDesigns}
+                      onTwinRegistered={(machine) => {
+                        setMachines((prev) => {
+                          const exists = prev.some((m) => m.id === machine.id);
+                          return exists ? prev.map((m) => (m.id === machine.id ? machine : m)) : [...prev, machine];
+                        });
+                        setSelectedId(machine.id);
+                        setActiveTab('twin');
+                      }}
+                    />
+                  </Suspense>
                 )}
 
                 {/* 3. LIVE MONITORING */}

@@ -45,5 +45,11 @@ export const api = {
   updateMaintenance: (id, data) => request(`/maintenance/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   getReportSummary: () => request('/reports/summary'),
   getSettings: () => request('/settings'),
-  updateSettings: (data) => request('/settings', { method: 'PUT', body: JSON.stringify(data) })
+  updateSettings: (data) => request('/settings', { method: 'PUT', body: JSON.stringify(data) }),
+  getDesigns: () => request('/designs'),
+  createDesign: (data) => request('/designs', { method: 'POST', body: JSON.stringify(data) }),
+  updateDesign: (id, data) => request(`/designs/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  duplicateDesign: (id) => request(`/designs/${id}/duplicate`, { method: 'POST' }),
+  deleteDesign: (id) => request(`/designs/${id}`, { method: 'DELETE' }),
+  registerTwin: (id, data = {}) => request(`/designs/${id}/register-twin`, { method: 'POST', body: JSON.stringify(data) })
 };

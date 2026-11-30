@@ -448,6 +448,130 @@ app.put('/api/settings', (req, res) => {
   res.json({ ...db.settings, mqttConnected });
 });
 
+// ─── Design Studio & Digital Twin Registration Routes ─────────────────────────
+app.get('/api/designs', (req, res) => {
+  const db = getDb();
+  res.json(db.designs || []);
+});
+
+app.post('/api/designs', (req, res) => {
+  const db = getDb();
+  if (!db.designs) db.designs = [];
+  const body = req.body || {};
+  const design = {
+    id: `DSN-${Date.now().toString().slice(-5)}`,
+    name: body.name || 'Untitled Motor Design',
+    workflow: body.workflow || 'motor',
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    linkedMachineId: body.linkedMachineId || null,
+    motorTemplateId: body.motorTemplateId || 'ac-tefc-3ph',
+    params: body.params || {},
+    specs: body.specs || {},
+    assembly: body.assembly || [],
+    sensorMappings: body.sensorMappings || {
+      vibration: 'DRIVE_END_BEARING',
+      temperature: 'STATOR_WINDING',
+      rpm: 'ROTOR_SHAFT',
+      current: 'TERMINAL_BOX'
+    }
+  };
+  db.designs.unshift(design);
+  saveDb();
+  res.status(201).json(design);
+});
+
+app.put('/api/designs/:id', (req, res) => {
+  const db = getDb();
+  const design = (db.designs || []).find((d) => d.id === req.params.id);
+  if (!design) return res.status(404).json({ error: 'Design not found' });
+  Object.assign(design, req.body, {
+    version: (design.version || 1) + 1,
+    updatedAt: new Date().toISOString()
+  });
+  saveDb();
+  res.json(design);
+});
+
+app.post('/api/designs/:id/duplicate', (req, res) => {
+  const db = getDb();
+  const src = (db.designs || []).find((d) => d.id === req.params.id);
+  if (!src) return res.status(404).json({ error: 'Design not found' });
+  const copy = {
+    ...JSON.parse(JSON.stringify(src)),
+    id: `DSN-${Date.now().toString().slice(-5)}`,
+    name: `${src.name} (Copy)`,
+    version: 1,
+    linkedMachineId: null,
+    updatedAt: new Date().toISOString()
+  };
+  db.designs.unshift(copy);
+  saveDb();
+  res.status(201).json(copy);
+});
+
+app.delete('/api/designs/:id', (req, res) => {
+  const db = getDb();
+  const idx = (db.designs || []).findIndex((d) => d.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Design not found' });
+  const removed = db.designs.splice(idx, 1)[0];
+  saveDb();
+  res.json({ deleted: removed.id });
+});
+
+app.post('/api/designs/:id/register-twin', (req, res) => {
+  const db = getDb();
+  const design = (db.designs || []).find((d) => d.id === req.params.id);
+  if (!design) return res.status(404).json({ error: 'Design not found' });
+
+  let machine = design.linkedMachineId
+    ? db.machines.find((m) => m.id === design.linkedMachineId)
+    : null;
+
+  if (!machine) {
+    machine = {
+      id: `MTR-${String(db.machines.length + 1).padStart(3, '0')}`,
+      name: design.name,
+      type: `${design.specs?.powerKw || 2.2} kW ${design.motorTemplateId || 'Custom CAD'}`,
+      location: req.body?.location || 'Design Studio Twin Bay',
+      ratedRpm: Number(design.specs?.ratedRpm) || 1450,
+      ratedCurrent: Number(design.specs?.ratedCurrent) || 3.2,
+      deviceId: req.body?.deviceId || `ESP32-NODE-0${db.machines.length + 1}`,
+      mode: 'SIMULATION',
+      faultInjection: 'normal',
+      safeguardTripped: false,
+      status: 'HEALTHY',
+      healthScore: 99,
+      rulHours: 1800,
+      designId: design.id,
+      designConfig: {
+        workflow: design.workflow,
+        motorTemplateId: design.motorTemplateId,
+        params: design.params,
+        assembly: design.assembly,
+        sensorMappings: design.sensorMappings
+      }
+    };
+    db.machines.push(machine);
+  } else {
+    machine.name = design.name;
+    machine.ratedRpm = Number(design.specs?.ratedRpm) || machine.ratedRpm;
+    machine.designId = design.id;
+    machine.designConfig = {
+      workflow: design.workflow,
+      motorTemplateId: design.motorTemplateId,
+      params: design.params,
+      assembly: design.assembly,
+      sensorMappings: design.sensorMappings
+    };
+  }
+
+  design.linkedMachineId = machine.id;
+  saveDb();
+  io.emit('machine_updated', machine);
+  res.json({ success: true, machine, design });
+});
+
 // ─── Real-Time Telemetry Simulation & Broadcast Loop (Local / Docker only) ─────
 if (!process.env.VERCEL) {
   setInterval(() => {

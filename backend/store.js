@@ -120,6 +120,58 @@ const defaultData = {
     },
     autoSafeguardEnabled: true
   },
+  designs: [
+    {
+      id: 'DSN-101',
+      name: 'TEFC 3-Phase Conveyor Drive Assembly',
+      workflow: 'machine',
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      linkedMachineId: 'MTR-001',
+      motorTemplateId: 'ac-tefc-3ph',
+      params: {
+        housingLength: 220,
+        housingDia: 180,
+        finCount: 16,
+        finThickness: 4,
+        shaftDia: 28,
+        shaftLength: 75,
+        rotorDia: 112,
+        fanDia: 150,
+        fanBlades: 6,
+        terminalW: 72,
+        terminalH: 46,
+        mountingStyle: 'foot',
+        housingStyle: 'finned',
+        hasGearhead: false,
+        hasEncoderCap: false,
+        materialId: 'cast-iron'
+      },
+      specs: {
+        powerKw: 2.2,
+        voltage: 415,
+        frequencyHz: 50,
+        ratedRpm: 1450,
+        poles: 4,
+        efficiencyPct: 89.5,
+        ipRating: 'IP55',
+        coolingMethod: 'IC411 (TEFC)'
+      },
+      assembly: [
+        { uid: 'ASM-1', equipmentId: 'base-steel', name: 'Steel Mounting Baseplate', category: 'mechanical', x: 0, y: -1.15, z: 0, rotY: 0, shaftDiaMm: 0 },
+        { uid: 'ASM-2', equipmentId: 'motor-core', name: 'TEFC 3-Phase Induction Motor', category: 'motor', x: -0.9, y: 0, z: 0, rotY: 0, shaftDiaMm: 28 },
+        { uid: 'ASM-3', equipmentId: 'coupling-jaw', name: 'Flexible Jaw Coupling', category: 'mechanical', x: 0.75, y: 0, z: 0, rotY: 0, shaftDiaMm: 28 },
+        { uid: 'ASM-4', equipmentId: 'pump-centrifugal', name: 'Centrifugal Process Pump', category: 'mechanical', x: 1.85, y: 0, z: 0, rotY: 0, shaftDiaMm: 28 },
+        { uid: 'ASM-5', equipmentId: 'sensor-mpu6050', name: 'MPU6050 Vibration Node', category: 'iot', x: 0.25, y: 0.55, z: 0.3, rotY: 0, targetComponent: 'DRIVE_END_BEARING' }
+      ],
+      sensorMappings: {
+        vibration: 'DRIVE_END_BEARING',
+        temperature: 'STATOR_WINDING',
+        rpm: 'ROTOR_SHAFT',
+        current: 'TERMINAL_BOX'
+      }
+    }
+  ],
   telemetryHistory: {}
 };
 
@@ -131,7 +183,11 @@ function ensureDb() {
       fs.writeFileSync(DB_FILE, JSON.stringify(defaultData, null, 2));
       return JSON.parse(JSON.stringify(defaultData));
     }
-    return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    if (!parsed.designs || !parsed.designs.length) {
+      parsed.designs = JSON.parse(JSON.stringify(defaultData.designs));
+    }
+    return parsed;
   } catch {
     return JSON.parse(JSON.stringify(defaultData));
   }
