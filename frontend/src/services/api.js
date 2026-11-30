@@ -1,15 +1,21 @@
 import { io } from 'socket.io-client';
 
-const API_BASE = '/api';
+const API_BASE = import.meta.env.VITE_API_URL || '/api';
+const WS_URL = import.meta.env.VITE_WS_URL || '/';
 
-export const socket = io('/', {
+export const socket = io(WS_URL, {
   transports: ['websocket', 'polling'],
   autoConnect: true
 });
 
 async function request(path, options = {}) {
+  const token = localStorage.getItem('nexustwin_token');
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {})
+    },
     ...options
   });
   if (!res.ok) {
@@ -20,6 +26,8 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  login: (email, password) => request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  getMe: () => request('/auth/me'),
   getHealth: () => request('/health'),
   getMachines: () => request('/machines'),
   createMachine: (data) => request('/machines', { method: 'POST', body: JSON.stringify(data) }),

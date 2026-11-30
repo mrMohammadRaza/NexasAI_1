@@ -44,6 +44,11 @@ export default function App() {
   const [newMachine, setNewMachine] = useState({ name: '', type: '', location: '', ratedRpm: 1450, ratedCurrent: 1.5 });
   const [newTask, setNewTask] = useState({ task: '', priority: 'MEDIUM' });
   const [wsConnected, setWsConnected] = useState(false);
+  const [selectedComponent, setSelectedComponent] = useState('DRIVE_END_BEARING');
+  const [authUser, setAuthUser] = useState(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [loginForm, setLoginForm] = useState({ email: 'admin@nexustwin.ai', password: '' });
+  const [loginError, setLoginError] = useState('');
 
   const loadInitialData = async () => {
     try {
@@ -70,6 +75,9 @@ export default function App() {
   useEffect(() => {
     loadInitialData();
     api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+    if (localStorage.getItem('nexustwin_token')) {
+      api.getMe().then((r) => setAuthUser(r.user)).catch(() => localStorage.removeItem('nexustwin_token'));
+    }
 
     socket.on('connect', () => setWsConnected(true));
     socket.on('disconnect', () => setWsConnected(false));
@@ -131,6 +139,7 @@ export default function App() {
 
   const handleAskCopilot = async (component) => {
     if (!selectedMachine) return;
+    if (component) setSelectedComponent(component);
     const res = await api.askCopilot(selectedMachine.id, component ? `Inspect component: ${component}` : 'Full health analysis');
     setCopilotData(res);
   };
@@ -326,6 +335,12 @@ export default function App() {
 
             <div className="flex items-center gap-2">
               <button
+                onClick={() => (authUser ? (localStorage.removeItem('nexustwin_token'), setAuthUser(null)) : setShowAuthModal(true))}
+                className="glass-pill hidden md:flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-cyan-200 hover:border-cyan-400/50 transition"
+              >
+                {authUser ? `${authUser.name} (${authUser.role}) • Sign Out` : 'Operator Sign In'}
+              </button>
+              <button
                 onClick={handleSafeguard}
                 className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg shadow-red-600/25 hover:scale-[1.02] active:scale-[0.98] transition"
               >
@@ -420,7 +435,7 @@ export default function App() {
                       <KpiCard delay={0.02} icon={Gauge} label="Rotor Speed" value={`${live.rpm ?? 1450} RPM`} sub="Optical Tachometer" color="text-cyan-400" pct={Math.min(100, ((live.rpm ?? 1450) / 2000) * 100)} />
                       <KpiCard delay={0.06} icon={Activity} label="Vibration RMS" value={`${live.vibrationRms ?? 0.42} mm/s`} sub={live.isoZone || 'ISO Zone A'} color="text-emerald-400" pct={Math.min(100, ((live.vibrationRms ?? 0.42) / 5) * 100)} />
                       <KpiCard delay={0.1} icon={Zap} label="Kurtosis (1 kHz)" value={`${live.kurtosis ?? 3.0}`} sub={live.kurtosis > 3.5 ? 'Impact Spall!' : 'Gaussian ~3.0'} color={live.kurtosis > 3.5 ? 'text-red-400' : 'text-amber-400'} pct={Math.min(100, ((live.kurtosis ?? 3.0) / 7) * 100)} />
-                      <KpiCard delay={0.14} icon={Thermometer} label="Bearing Temp" value={`${live.temperature ?? 31.5} °C`} sub="DS18B20 Probe" color="text-rose-400" pct={Math.min(100, ((live.temperature ?? 31.5) / 90) * 100)} />
+                      <KpiCard delay={0.14} icon={Thermometer} label="Bearing Temp" value={`${Number(live.temperature ?? 31.5).toFixed(1)} °C`} sub="DS18B20 Probe" color="text-rose-400" pct={Math.min(100, ((live.temperature ?? 31.5) / 90) * 100)} />
                       <KpiCard delay={0.18} icon={BrainCircuit} label="Autoencoder MSE" value={`${live.anomalyScore ?? 0.01}`} sub={`Conf: ${live.confidence ?? 5}%`} color="text-violet-400" pct={live.confidence ?? 5} />
                     </div>
 
@@ -432,12 +447,12 @@ export default function App() {
                             telemetry={live}
                             onSelectComponent={(comp) => {
                               handleAskCopilot(comp);
-                              setActiveTab('ai');
+                              setActiveTab('twin');
                             }}
                           />
                         </Suspense>
                       </div>
-                      <GlassCard className="p-5 flex flex-col justify-between space-y-4">
+                      <GlassCard className="p-4 max-h-[600px] overflow-y-auto flex flex-col justify-between space-y-3">
                         <div>
                           <h3 className="text-sm font-bold text-white mb-1">Fault Injection & Stress Lab</h3>
                           <p className="text-xs text-slate-400 mb-3">Simulate physical perturbations in real time</p>
@@ -474,44 +489,102 @@ export default function App() {
                   </>
                 )}
 
-                {/* 2. 3D DIGITAL TWIN */}
+                {/* 2. 3D DIGITAL TWIN (INTEGRATED WORKSPACE) */}
                 {activeTab === 'twin' && (
                   <div className="grid grid-cols-1 gap-6 lg:grid-cols-4">
-                    <div className="lg:col-span-3 h-[580px]">
+                    <div className="lg:col-span-3 h-[600px]">
                       <Suspense fallback={<TwinLoader />}>
                         <MotorTwin3D telemetry={live} onSelectComponent={handleAskCopilot} />
                       </Suspense>
                     </div>
-                    <GlassCard className="p-5 space-y-4">
-                      <h3 className="text-base font-bold text-white">Spatial Twin Inspector</h3>
-                      <p className="text-xs text-slate-400">
-                        Use camera presets, X-Ray Cutaway, or Explode View in the 3D HUD, or click any component pin to run an ISO 10816 diagnosis.
-                      </p>
-                      <div className="space-y-2.5 text-xs">
-                        <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
-                          <span className="text-slate-400">Drive-End Bearing</span>
-                          <span className="font-bold font-mono text-cyan-400">{Math.round((live.componentHeat?.driveBearing ?? 0.12) * 100)}% Stress</span>
+                    <GlassCard className="p-4 max-h-[600px] overflow-y-auto flex flex-col justify-between space-y-3">
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-base font-bold text-white">Spatial Twin Inspector</h3>
+                          <span className="glass-pill rounded-full px-2 py-0.5 text-[10px] font-mono text-cyan-300">
+                            {selectedComponent.replace(/_/g, ' ')}
+                          </span>
                         </div>
-                        <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
-                          <span className="text-slate-400">Non-Drive Bearing</span>
-                          <span className="font-bold font-mono text-emerald-400">{Math.round((live.componentHeat?.nonDriveBearing ?? 0.1) * 100)}% Stress</span>
+                        <p className="text-xs text-slate-400">
+                          Click any 3D component or select below to inspect live telemetry and run grounded AI diagnostics without leaving the twin.
+                        </p>
+
+                        <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                          {[
+                            { id: 'DRIVE_END_BEARING', label: 'DE Bearing', val: `${Math.round((live.componentHeat?.driveBearing ?? 0.12) * 100)}%` },
+                            { id: 'NON_DRIVE_BEARING', label: 'NDE Bearing', val: `${Math.round((live.componentHeat?.nonDriveBearing ?? 0.1) * 100)}%` },
+                            { id: 'STATOR_WINDING', label: 'Stator Core', val: `${Math.round((live.componentHeat?.stator ?? 0.18) * 100)}%` },
+                            { id: 'ROTOR_SHAFT', label: 'Rotor Shaft', val: `${live.rpm ?? 1450} RPM` }
+                          ].map((c) => (
+                            <button
+                              key={c.id}
+                              onClick={() => handleAskCopilot(c.id)}
+                              className={`rounded-xl border p-2 text-left transition ${
+                                selectedComponent === c.id
+                                  ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
+                                  : 'border-slate-800 bg-slate-950/50 text-slate-300 hover:border-slate-600'
+                              }`}
+                            >
+                              <div className="text-[10px] text-slate-400">{c.label}</div>
+                              <div className="font-mono font-bold tabular-nums">{c.val}</div>
+                            </button>
+                          ))}
                         </div>
-                        <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
-                          <span className="text-slate-400">Stator Housing</span>
-                          <span className="font-bold font-mono text-amber-400">{Math.round((live.componentHeat?.stator ?? 0.18) * 100)}% Thermal</span>
+
+                        {/* Contextual Component Sensor Telemetry */}
+                        <div className="glass-pill rounded-xl p-3 text-xs space-y-1.5">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">Contextual Sensor Feed</div>
+                          {selectedComponent === 'STATOR_WINDING' ? (
+                            <>
+                              <div className="flex justify-between"><span className="text-slate-400">Winding Temp</span><span className="font-mono text-rose-400">{live.temperature ?? 31.5} °C</span></div>
+                              <div className="flex justify-between"><span className="text-slate-400">Phase Current</span><span className="font-mono text-emerald-400">{live.current ?? 0.35} A</span></div>
+                            </>
+                          ) : selectedComponent === 'ROTOR_SHAFT' ? (
+                            <>
+                              <div className="flex justify-between"><span className="text-slate-400">Angular Speed</span><span className="font-mono text-cyan-300">{live.rpm ?? 1450} RPM</span></div>
+                              <div className="flex justify-between"><span className="text-slate-400">Vibration RMS</span><span className="font-mono text-emerald-400">{live.vibrationRms ?? 0.42} mm/s</span></div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="flex justify-between"><span className="text-slate-400">Vibration RMS</span><span className="font-mono text-cyan-300">{live.vibrationRms ?? 0.42} mm/s</span></div>
+                              <div className="flex justify-between"><span className="text-slate-400">Kurtosis / Crest</span><span className="font-mono text-amber-300">{live.kurtosis ?? 3.0} / {live.crestFactor ?? 2.8}</span></div>
+                            </>
+                          )}
                         </div>
-                        <div className="flex justify-between border-b border-slate-800/80 pb-1.5">
-                          <span className="text-slate-400">Rotor Shaft</span>
-                          <span className="font-bold font-mono text-slate-200">{live.rpm ?? 1450} RPM</span>
-                        </div>
+
+                        {copilotData && (
+                          <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/30 p-3.5 text-xs space-y-1.5">
+                            <div className="font-bold text-cyan-300">AI Copilot Finding</div>
+                            <p className="text-slate-200 leading-relaxed">{copilotData.diagnosis}</p>
+                            <p className="text-emerald-300 font-medium">{copilotData.recommendation}</p>
+                          </div>
+                        )}
                       </div>
-                      {copilotData && (
-                        <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/30 p-3.5 text-xs space-y-1.5">
-                          <div className="font-bold text-cyan-300">AI Copilot Finding</div>
-                          <p className="text-slate-200 leading-relaxed">{copilotData.diagnosis}</p>
-                          <p className="text-emerald-300 font-medium">{copilotData.recommendation}</p>
-                        </div>
-                      )}
+
+                      <div className="grid grid-cols-2 gap-2 pt-2">
+                        <button
+                          onClick={() => handleAskCopilot(selectedComponent)}
+                          className="rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 px-2.5 py-2 text-[11px] font-bold text-white whitespace-nowrap hover:scale-[1.02] transition"
+                        >
+                          Diagnose Part
+                        </button>
+                        <button
+                          onClick={async () => {
+                            if (!selectedMachine) return;
+                            const created = await api.createMaintenance({
+                              machineId: selectedMachine.id,
+                              machineName: selectedMachine.name,
+                              task: `Inspect ${selectedComponent.replace(/_/g, ' ')}`,
+                              priority: live.status === 'CRITICAL' ? 'HIGH' : 'MEDIUM'
+                            });
+                            setMaintenance((prev) => [created, ...prev]);
+                            setActiveTab('maintenance');
+                          }}
+                          className="glass-pill rounded-xl px-2.5 py-2 text-[11px] font-semibold text-slate-200 whitespace-nowrap hover:border-cyan-400/50 transition"
+                        >
+                          Work Order
+                        </button>
+                      </div>
                     </GlassCard>
                   </div>
                 )}
@@ -848,6 +921,55 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      {/* Operator Auth Modal */}
+      {showAuthModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="glass-panel w-full max-w-md rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-white">Operator Sign In</h3>
+              <button onClick={() => setShowAuthModal(false)} className="text-slate-400 hover:text-white"><X className="h-5 w-5" /></button>
+            </div>
+            <p className="text-xs text-slate-400">Demo accounts: <code className="text-cyan-300">admin@nexustwin.ai</code> / <code className="text-cyan-300">admin123</code></p>
+            {loginError && <div className="rounded-lg bg-red-500/15 border border-red-500/40 px-3 py-2 text-xs text-red-300">{loginError}</div>}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setLoginError('');
+                try {
+                  const res = await api.login(loginForm.email, loginForm.password);
+                  localStorage.setItem('nexustwin_token', res.token);
+                  setAuthUser(res.user);
+                  setShowAuthModal(false);
+                } catch (err) {
+                  setLoginError(err.message);
+                }
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="email"
+                placeholder="Email"
+                value={loginForm.email}
+                onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
+                className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                required
+              />
+              <input
+                type="password"
+                placeholder="Password"
+                value={loginForm.password}
+                onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+                className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                required
+              />
+              <button type="submit" className="w-full rounded-xl bg-gradient-to-r from-cyan-600 to-indigo-600 py-2.5 text-sm font-bold text-white">
+                Authenticate Session
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </MotionConfig>
   );
 }

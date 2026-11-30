@@ -9,17 +9,33 @@ const { Server } = require('socket.io');
 const { getDb, saveDb } = require('./store');
 const { generateTelemetryTick, runWhatIfSimulation, classifyISO10816 } = require('./simulation');
 
+const mongoose = require('mongoose');
 const app = express();
 const server = http.createServer(app);
+const ALLOWED_ORIGIN = process.env.FRONTEND_ORIGIN || '*';
 const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }
+  cors: { origin: ALLOWED_ORIGIN, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }
 });
 
-app.use(cors());
+app.use(cors({ origin: ALLOWED_ORIGIN }));
 app.use(express.json());
 
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'nexustwin_cih4_secret_key_2026';
+
+// Optional MongoDB connection (falls back to persistent JSON store if MONGODB_URI is unset)
+let dbMode = 'json-store';
+if (process.env.MONGODB_URI) {
+  mongoose
+    .connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 4000 })
+    .then(() => {
+      dbMode = 'mongodb';
+      console.log('[DB] Connected to MongoDB');
+    })
+    .catch((err) => {
+      console.warn('[DB] MongoDB unavailable, using JSON store fallback:', err.message);
+    });
+}
 
 // Latest live telemetry cache per machine
 const latestTelemetry = {};
@@ -88,12 +104,27 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
 });
 
+app.get('/api/auth/me', (req, res) => {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  if (!token) return res.status(401).json({ error: 'Missing token' });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    res.json({ user: decoded });
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired token' });
+  }
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'OK',
     service: 'NexusTwin AI Backend',
+    dbMode,
     mqttConnected,
+    aiServiceUrl: process.env.AI_SERVICE_URL || 'http://localhost:8000',
     machinesCount: getDb().machines.length,
+    uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString()
   });
 });
@@ -235,17 +266,65 @@ app.post('/api/machines/:id/reset', (req, res) => {
   res.json({ success: true, machine });
 });
 
+// ─── Internal AI Service Binding Helper ──────────────────────────────────────
+async function callAiService(endpoint, payload) {
+  const baseUrl = process.env.AI_SERVICE_URL;
+  if (!baseUrl) return null;
+  try {
+    const targetUrl = new URL(endpoint, baseUrl);
+    const res = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(2500)
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
 // ─── AI Diagnostics, What-If Simulation & Grounded RAG Copilot ────────────────
-app.post('/api/ai/what-if', (req, res) => {
-  const result = runWhatIfSimulation(req.body || {});
-  res.json(result);
+app.post('/api/ai/what-if', async (req, res) => {
+  const params = req.body || {};
+  const localResult = runWhatIfSimulation(params);
+  const remote = await callAiService('/what-if', {
+    load_percent: Number(params.loadPercent ?? 0),
+    ambient_temp: Number(params.ambientTemp ?? 30),
+    bearing_wear: Number(params.bearingWear ?? 0)
+  });
+  if (remote) {
+    return res.json({
+      ...localResult,
+      predictedSteadyTemp: remote.predicted_steady_temp ?? localResult.predictedSteadyTemp,
+      predictedVibration: remote.predicted_vibration_rms ?? localResult.predictedVibration,
+      minutesToCritical: remote.minutes_to_critical ?? localResult.minutesToCritical,
+      source: 'ai-service'
+    });
+  }
+  res.json({ ...localResult, source: 'local-fallback' });
 });
 
-app.post('/api/ai/copilot', (req, res) => {
+app.post('/api/ai/copilot', async (req, res) => {
   const { machineId, question } = req.body || {};
   const db = getDb();
   const machine = db.machines.find((m) => m.id === machineId) || db.machines[0];
   const t = latestTelemetry[machine?.id] || generateTelemetryTick(machine, db.settings.calibration);
+
+  const aiDiag = await callAiService('/diagnose', {
+    rpm: t.rpm,
+    rated_rpm: machine.ratedRpm,
+    current: t.current,
+    rated_current: machine.ratedCurrent,
+    temperature: t.temperature,
+    vibration_rms: t.vibrationRms,
+    kurtosis: t.kurtosis,
+    crest_factor: t.crestFactor
+  });
+
+  const effectiveScore = aiDiag?.anomaly_mse ?? t.anomalyScore;
+  const effectiveConf = aiDiag?.confidence ?? t.confidence;
 
   // Strictly grounded RAG response citing live telemetry + ISO 10816 guidelines
   let diagnosis = '';
@@ -254,7 +333,7 @@ app.post('/api/ai/copilot', (req, res) => {
     diagnosis = `${machine.name} is currently in SAFE STANDBY (0 RPM). The 5V optocoupled relay tripped in <10ms to protect the rotor and bearings.`;
     recommendation = 'Inspect the Drive-End Bearing housing and shaft coupler before issuing a Remote Reset.';
   } else if (t.status === 'CRITICAL' || t.status === 'WARNING' || t.kurtosis > 3.5) {
-    diagnosis = `Anomaly Detected (Autoencoder MSE: ${t.anomalyScore}, Confidence: ${t.confidence}%). Primary Cause: ${t.faultType}. Live RMS Vibration is ${t.vibrationRms} mm/s (${t.isoZone} - ${t.isoLabel}) with Kurtosis at ${t.kurtosis} (threshold > 3.5 indicates impulsive bearing/impact stress) and Bearing Temp at ${t.temperature}°C.`;
+    diagnosis = `Anomaly Detected (Autoencoder MSE: ${effectiveScore}, Confidence: ${effectiveConf}%). Primary Cause: ${t.faultType}. Live RMS Vibration is ${t.vibrationRms} mm/s (${t.isoZone} - ${t.isoLabel}) with Kurtosis at ${t.kurtosis} (threshold > 3.5 indicates impulsive bearing/impact stress) and Bearing Temp at ${t.temperature}°C.`;
     recommendation = 'Approve Autonomous Safeguard to de-energize relay (<10ms) or throttle load immediately; schedule bearing alignment/replacement.';
   } else {
     diagnosis = `${machine.name} is operating normally in ${t.isoZone} (${t.isoLabel}). Vibration RMS is ${t.vibrationRms} mm/s (< 1.8 mm/s limit), Kurtosis is ${t.kurtosis} (Gaussian ~3.0), Temperature is ${t.temperature}°C, and Current is ${t.current}A at ${t.rpm} RPM.`;
@@ -264,6 +343,7 @@ app.post('/api/ai/copilot', (req, res) => {
   res.json({
     machineId: machine.id,
     question: question || 'Run grounded diagnostic analysis',
+    aiServiceUsed: Boolean(aiDiag),
     groundedTelemetry: {
       rpm: t.rpm,
       vibrationRms: t.vibrationRms,
@@ -271,8 +351,8 @@ app.post('/api/ai/copilot', (req, res) => {
       temperature: t.temperature,
       current: t.current,
       isoZone: t.isoZone,
-      anomalyScore: t.anomalyScore,
-      confidence: t.confidence
+      anomalyScore: effectiveScore,
+      confidence: effectiveConf
     },
     diagnosis,
     recommendation,
@@ -377,6 +457,16 @@ io.on('connection', (socket) => {
   Object.values(latestTelemetry).forEach((pkt) => socket.emit('telemetry', pkt));
 });
 
-server.listen(PORT, () => {
-  console.log(`[NexusTwin Backend] Running on http://localhost:${PORT} (Socket.IO + REST + MQTT Bridge)`);
+// ─── Structured Error Logging Middleware ─────────────────────────────────────
+app.use((err, req, res, _next) => {
+  console.error(`[ERROR] ${new Date().toISOString()} ${req.method} ${req.originalUrl}:`, err.message);
+  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
 });
+
+if (!process.env.VERCEL) {
+  server.listen(PORT, () => {
+    console.log(`[NexusTwin Backend] Running on http://localhost:${PORT} (Socket.IO + REST + MQTT Bridge | DB: ${dbMode})`);
+  });
+}
+
+module.exports = app;

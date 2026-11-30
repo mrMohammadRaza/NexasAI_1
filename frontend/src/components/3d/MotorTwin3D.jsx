@@ -360,13 +360,13 @@ function AdvancedMotorAssembly({ telemetry, onSelectComponent, xrayMode, explode
         </button>
       </Html>
 
-      <Html position={[-0.2, 1.56 + exp * 0.35, 0]} center distanceFactor={8}>
+      <Html position={[-0.25, 1.18 + exp * 0.25, 0]} center distanceFactor={8}>
         <button
           onClick={() => onSelectComponent?.('STATOR_WINDING')}
           className="glass-pill flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-medium text-slate-200 shadow-xl hover:border-cyan-400 transition whitespace-nowrap"
         >
           <span className="text-amber-300 font-semibold">Stator Core</span>
-          <span className="font-mono tabular-nums">{telemetry?.temperature ?? 31.5}°C</span>
+          <span className="font-mono tabular-nums">{Number(telemetry?.temperature ?? 31.5).toFixed(1)}°C</span>
         </button>
       </Html>
 

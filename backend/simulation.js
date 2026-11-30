@@ -41,7 +41,7 @@ function generateTelemetryTick(machine, calibration = { vibrationOffset: 0, temp
       vibrationRms: 0.04,
       kurtosis: 3.0,
       crestFactor: 1.4,
-      temperature: 34.5 + noise(0.3),
+      temperature: Number((34.5 + noise(0.3)).toFixed(1)),
       current: 0.0,
       isoZone: 'Zone A',
       status: 'SAFE_STANDBY',
