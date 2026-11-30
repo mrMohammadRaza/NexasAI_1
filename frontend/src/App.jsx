@@ -111,6 +111,34 @@ export default function App() {
     };
   }, []);
 
+  // HTTP polling fallback for serverless environments (e.g., Vercel) when WebSocket is disconnected
+  useEffect(() => {
+    if (wsConnected) return;
+    const timer = setInterval(async () => {
+      try {
+        const list = await api.getMachines();
+        setMachines(list);
+        const nextTelemetry = {};
+        const timeLabel = new Date().toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+        setHistoryMap((prev) => {
+          const updatedHistory = { ...prev };
+          list.forEach((m) => {
+            if (m.latest) {
+              nextTelemetry[m.id] = m.latest;
+              const arr = updatedHistory[m.id] || [];
+              updatedHistory[m.id] = [...arr.slice(-29), { ...m.latest, time: timeLabel }];
+            }
+          });
+          return updatedHistory;
+        });
+        setTelemetryMap((prev) => ({ ...prev, ...nextTelemetry }));
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [wsConnected]);
+
   const selectedMachine = machines.find((m) => m.id === selectedId) || machines[0];
   const live = telemetryMap[selectedMachine?.id] || {};
   const history = historyMap[selectedMachine?.id] || [];

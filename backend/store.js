@@ -2,7 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const bcrypt = require('bcryptjs');
 
-const DB_FILE = path.join(__dirname, 'data', 'db.json');
+const os = require('os');
+const DB_FILE = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'nexustwin_db.json')
+  : path.join(__dirname, 'data', 'db.json');
 
 const defaultData = {
   users: [
@@ -121,13 +124,13 @@ const defaultData = {
 };
 
 function ensureDb() {
-  const dir = path.dirname(DB_FILE);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  if (!fs.existsSync(DB_FILE)) {
-    fs.writeFileSync(DB_FILE, JSON.stringify(defaultData, null, 2));
-    return JSON.parse(JSON.stringify(defaultData));
-  }
   try {
+    const dir = path.dirname(DB_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(DB_FILE)) {
+      fs.writeFileSync(DB_FILE, JSON.stringify(defaultData, null, 2));
+      return JSON.parse(JSON.stringify(defaultData));
+    }
     return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
   } catch {
     return JSON.parse(JSON.stringify(defaultData));
@@ -137,10 +140,18 @@ function ensureDb() {
 let db = ensureDb();
 
 function saveDb() {
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
+  try {
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
+  } catch {
+    // Ignore write errors on read-only serverless filesystems
+  }
+}
+
+function getDb() {
+  return db;
 }
 
 module.exports = {
-  getDb: () => db,
+  getDb,
   saveDb
 };

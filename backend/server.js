@@ -90,7 +90,9 @@ function connectMqtt(brokerUrl) {
   }
 }
 
-connectMqtt(getDb().settings.mqttBrokerUrl);
+if (!process.env.VERCEL) {
+  connectMqtt(getDb().settings.mqttBrokerUrl);
+}
 
 // ─── Auth Routes ──────────────────────────────────────────────────────────────
 app.post('/api/auth/login', (req, res) => {
@@ -132,10 +134,18 @@ app.get('/api/health', (req, res) => {
 // ─── Machine Fleet CRUD ───────────────────────────────────────────────────────
 app.get('/api/machines', (req, res) => {
   const db = getDb();
-  const enriched = db.machines.map((m) => ({
-    ...m,
-    latest: latestTelemetry[m.id] || null
-  }));
+  const enriched = db.machines.map((m) => {
+    const tick =
+      m.mode === 'SIMULATION'
+        ? generateTelemetryTick(m, db.settings.calibration)
+        : latestTelemetry[m.id] || generateTelemetryTick(m, db.settings.calibration);
+    latestTelemetry[m.id] = tick;
+    return {
+      ...m,
+      status: tick.status,
+      latest: tick
+    };
+  });
   res.json(enriched);
 });
 
@@ -438,19 +448,21 @@ app.put('/api/settings', (req, res) => {
   res.json({ ...db.settings, mqttConnected });
 });
 
-// ─── Real-Time Telemetry Simulation & Broadcast Loop (1 Hz to UI, <50ms WS) ───
-setInterval(() => {
-  const db = getDb();
-  db.machines.forEach((machine) => {
-    if (machine.mode === 'SIMULATION') {
-      const packet = generateTelemetryTick(machine, db.settings.calibration);
-      latestTelemetry[machine.id] = packet;
-      machine.status = packet.status;
-      machine.healthScore = packet.status === 'HEALTHY' ? 96 : packet.status === 'ADVISORY' ? 78 : packet.status === 'WARNING' ? 58 : packet.status === 'SAFE_STANDBY' ? 85 : 32;
-      io.emit('telemetry', packet);
-    }
-  });
-}, 1000);
+// ─── Real-Time Telemetry Simulation & Broadcast Loop (Local / Docker only) ─────
+if (!process.env.VERCEL) {
+  setInterval(() => {
+    const db = getDb();
+    db.machines.forEach((machine) => {
+      if (machine.mode === 'SIMULATION') {
+        const packet = generateTelemetryTick(machine, db.settings.calibration);
+        latestTelemetry[machine.id] = packet;
+        machine.status = packet.status;
+        machine.healthScore = packet.status === 'HEALTHY' ? 96 : packet.status === 'ADVISORY' ? 78 : packet.status === 'WARNING' ? 58 : packet.status === 'SAFE_STANDBY' ? 85 : 32;
+        io.emit('telemetry', packet);
+      }
+    });
+  }, 1000);
+}
 
 io.on('connection', (socket) => {
   // Send immediate snapshot on connect
