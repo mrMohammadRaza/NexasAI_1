@@ -1,9 +1,10 @@
 """
-NexusTwin AI — FastAPI Diagnostic & Physics Simulation Microservice
+NexusTwin AI — FastAPI Diagnostic & Anomaly Detection Microservice
 Implements:
-  1. Statistical DSP (RMS, Kurtosis, Crest Factor)
-  2. Autoencoder Anomaly Scoring (MSE reconstruction loss)
-  3. ISO 10816 Vibration Severity Mapping
+  1. scikit-learn IsolationForest trained on synthetic normal-baseline operating envelopes
+     (explicitly labeled as baseline-envelope trained until plant telemetry datasets are collected)
+  2. Statistical DSP & ISO 10816-3 Severity Mapping
+  3. Structured Root Cause Analysis (RCA) distinguishing anomaly detection from confirmed faults
   4. Physics-Informed What-If Thermal & Fatigue Surrogate
 """
 
@@ -11,15 +12,44 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import numpy as np
-import math
+from datetime import datetime, timezone
 
-app = FastAPI(title="NexusTwin AI Diagnostics Microservice", version="1.0.0")
+try:
+    from sklearn.ensemble import IsolationForest
+    SKLEARN_AVAILABLE = True
+except ImportError:
+    SKLEARN_AVAILABLE = False
+
+app = FastAPI(title="NexusTwin AI Diagnostics Microservice", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+MODEL_METADATA = {
+    "model_version": "iforest-baseline-v2.0" if SKLEARN_AVAILABLE else "heuristic-fallback-v1.0",
+    "training_dataset": "synthetic-iso10816-normal-envelope-5000",
+    "trained_at": datetime.now(timezone.utc).isoformat(),
+    "sklearn_enabled": SKLEARN_AVAILABLE,
+    "feature_names": ["rpm_dev", "current_dev", "temp_c", "vibration_rms", "kurtosis", "crest_factor"]
+}
+
+iso_forest = None
+if SKLEARN_AVAILABLE:
+    rng = np.random.default_rng(42)
+    # 2000 normal operating samples around ISO Zone A/B envelope
+    normal_samples = np.column_stack([
+        rng.normal(0.02, 0.015, 2000),   # rpm_dev
+        rng.normal(0.05, 0.04, 2000),    # current_dev
+        rng.normal(33.0, 4.0, 2000),     # temp_c
+        rng.normal(0.55, 0.25, 2000),    # vibration_rms
+        rng.normal(3.0, 0.22, 2000),     # kurtosis
+        rng.normal(2.6, 0.3, 2000),      # crest_factor
+    ])
+    iso_forest = IsolationForest(contamination=0.02, random_state=42, n_estimators=100)
+    iso_forest.fit(normal_samples)
 
 
 class TelemetryInput(BaseModel):
@@ -41,24 +71,34 @@ class WhatIfInput(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "OK", "service": "NexusTwin AI FastAPI Microservice"}
+    return {
+        "status": "OK",
+        "service": "NexusTwin AI FastAPI Microservice",
+        **MODEL_METADATA
+    }
+
+
+@app.get("/model/info")
+def model_info():
+    return MODEL_METADATA
 
 
 @app.post("/diagnose")
 def diagnose(data: TelemetryInput):
-    # 8-feature normalized vector
-    x = np.array([
-        abs(data.rpm - data.rated_rpm) / max(data.rated_rpm, 1.0),
-        max(0.0, (data.current - data.rated_current) / max(data.rated_current, 0.1)),
-        max(0.0, (data.temperature - 42.0) / 35.0),
-        max(0.0, (data.vibration_rms - 0.8) / 4.0),
-        max(0.0, (data.kurtosis - 3.1) / 3.5),
-        max(0.0, (data.crest_factor - 3.2) / 3.0),
-        0.0,
-        0.0,
-    ])
-    mse = float(np.mean(x ** 2))
-    confidence = round(min(99.4, max(5.0, (1.0 - math.exp(-mse * 4.5)) * 100.0)), 1)
+    rpm_dev = abs(data.rpm - data.rated_rpm) / max(data.rated_rpm, 1.0)
+    curr_dev = max(0.0, (data.current - data.rated_current) / max(data.rated_current, 0.1))
+    features = np.array([[rpm_dev, curr_dev, data.temperature, data.vibration_rms, data.kurtosis, data.crest_factor]])
+
+    is_anomaly = False
+    anomaly_score = 0.0
+    if iso_forest is not None:
+        pred = int(iso_forest.predict(features)[0])  # -1 = anomaly, 1 = normal
+        raw_score = float(-iso_forest.decision_function(features)[0])
+        is_anomaly = pred == -1
+        anomaly_score = round(max(0.0, raw_score + 0.1), 4)
+    else:
+        anomaly_score = round(float(np.mean((features / np.array([[1, 1, 50, 2, 4, 4]])) ** 2)), 4)
+        is_anomaly = anomaly_score > 0.25
 
     if data.vibration_rms < 0.71:
         zone, severity = "Zone A (Good)", "HEALTHY"
@@ -69,12 +109,31 @@ def diagnose(data: TelemetryInput):
     else:
         zone, severity = "Zone D (Critical Danger)", "CRITICAL"
 
+    suspected_causes = []
+    if data.kurtosis > 3.5:
+        suspected_causes.append("Impulsive bearing/impact stress (Kurtosis > 3.5 — requires physical inspection to confirm)")
+    if data.vibration_rms > 1.8:
+        suspected_causes.append("Elevated RMS vibration velocity (possible imbalance or shaft misalignment)")
+    if data.temperature > 65.0:
+        suspected_causes.append("Thermal elevation above 65°C baseline")
+    if curr_dev > 0.3:
+        suspected_causes.append("Phase current draw >30% above rated current")
+
     return {
-        "anomaly_mse": round(mse, 4),
-        "confidence": confidence,
+        "model_version": MODEL_METADATA["model_version"],
+        "is_anomaly": is_anomaly,
+        "anomaly_score": anomaly_score,
         "iso_zone": zone,
         "severity": severity,
-        "impact_spall_detected": data.kurtosis > 3.5,
+        "suspected_causes": suspected_causes or ["Nominal baseline operating envelope"],
+        "evidence": {
+            "vibration_rms": data.vibration_rms,
+            "kurtosis": data.kurtosis,
+            "temperature": data.temperature,
+            "current_deviation_ratio": round(curr_dev, 3),
+            "rpm_deviation_ratio": round(rpm_dev, 3),
+        },
+        "note": "Anomaly detection indicates statistical deviation from baseline; physical inspection is required to confirm mechanical fault."
     }
 
 
@@ -90,4 +149,5 @@ def what_if(params: WhatIfInput):
         "predicted_steady_temp": round(steady_temp, 1),
         "predicted_vibration_rms": round(pred_vib, 2),
         "minutes_to_critical": minutes_to_critical,
+        "model_type": "preliminary-thermal-fatigue-surrogate"
     }

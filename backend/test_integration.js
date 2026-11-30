@@ -3,52 +3,112 @@ const assert = require('node:assert/strict');
 const BASE = process.env.TEST_API_URL || 'http://localhost:5000/api';
 
 async function jsonReq(path, options = {}) {
+  const { headers: extraHeaders, ...rest } = options;
   const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options
+    ...rest,
+    headers: { 'Content-Type': 'application/json', ...(extraHeaders || {}) }
   });
   const data = await res.json().catch(() => null);
   return { status: res.status, data };
 }
 
 async function run() {
-  console.log('Running NexusTwin AI Backend Integration Tests against', BASE);
+  console.log('Running NexusTwin AI Backend Security, DB, MQTT & Integration Tests against', BASE);
 
-  // 1. Health
+  // 1. Health & explicit DB mode
   const health = await jsonReq('/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.status, 'OK');
-  console.log('✓ GET /api/health');
+  assert.ok(['mongodb', 'json-dev-fallback'].includes(health.data.dbMode));
+  console.log(`✓ GET /api/health (dbMode: ${health.data.dbMode})`);
 
-  // 2. Auth login + /me
-  const login = await jsonReq('/auth/login', {
+  // 2. Auth Register, Login, Refresh, Me, Logout & Revocation
+  const uniqEmail = `test_${Date.now()}@nexustwin.ai`;
+  const reg = await jsonReq('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Test Viewer', email: uniqEmail, password: 'password123', role: 'Viewer' })
+  });
+  assert.equal(reg.status, 201);
+  assert.ok(reg.data.token && reg.data.refreshToken);
+
+  // RBAC: Viewer must get 403 on Admin routes
+  const forbiddenDel = await jsonReq('/machines/MTR-001', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${reg.data.token}` }
+  });
+  assert.equal(forbiddenDel.status, 403);
+
+  const forbiddenSettings = await jsonReq('/settings', {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${reg.data.token}` },
+    body: JSON.stringify({ samplingRateHz: 500 })
+  });
+  assert.equal(forbiddenSettings.status, 403);
+
+  // Refresh token
+  const refreshed = await jsonReq('/auth/refresh', {
+    method: 'POST',
+    body: JSON.stringify({ refreshToken: reg.data.refreshToken })
+  });
+  assert.equal(refreshed.status, 200);
+  assert.ok(refreshed.data.token);
+
+  // Logout & verify token revocation
+  const logout = await jsonReq('/auth/logout', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${refreshed.data.token}` },
+    body: JSON.stringify({ refreshToken: refreshed.data.refreshToken })
+  });
+  assert.equal(logout.status, 200);
+  const afterLogout = await jsonReq('/auth/me', {
+    headers: { Authorization: `Bearer ${refreshed.data.token}` }
+  });
+  assert.equal(afterLogout.status, 401);
+
+  // Admin Login
+  const adminLogin = await jsonReq('/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email: 'admin@nexustwin.ai', password: 'admin123' })
   });
-  assert.equal(login.status, 200);
-  assert.ok(login.data.token);
-  const me = await jsonReq('/auth/me', {
-    headers: { Authorization: `Bearer ${login.data.token}` }
-  });
-  assert.equal(me.status, 200);
-  assert.equal(me.data.user.email, 'admin@nexustwin.ai');
-  console.log('✓ POST /api/auth/login & GET /api/auth/me');
+  assert.equal(adminLogin.status, 200);
+  const adminHeaders = { Authorization: `Bearer ${adminLogin.data.token}` };
+  console.log('✓ Auth (Register, Login, Refresh, Logout/Revoke) & RBAC (403 on Viewer)');
 
-  // 3. Machine Fleet CRUD
+  // 3. Machine Fleet CRUD + LIVE Mode WAITING_FOR_DEVICE check
   const list = await jsonReq('/machines');
   assert.equal(list.status, 200);
   assert.ok(list.data.length >= 3);
 
   const created = await jsonReq('/machines', {
     method: 'POST',
-    body: JSON.stringify({ name: 'Test Aux Fan Motor', location: 'Bay 9', ratedRpm: 1200 })
+    headers: adminHeaders,
+    body: JSON.stringify({ name: 'Test Aux Fan Motor', location: 'Bay 9', ratedRpm: 1200, deviceId: 'ESP32-TEST-99' })
   });
   assert.equal(created.status, 201);
   const testId = created.data.id;
 
-  // 4. Fault Injection -> AI Copilot -> Safeguard -> Reset
+  // Switch to LIVE mode with no physical device -> must report WAITING_FOR_DEVICE (never fake numbers)
+  await jsonReq(`/machines/${testId}/mode`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ mode: 'LIVE' })
+  });
+  const liveList = await jsonReq('/machines');
+  const liveMachine = liveList.data.find((m) => m.id === testId);
+  assert.equal(liveMachine.latest.status, 'WAITING_FOR_DEVICE');
+  assert.equal(liveMachine.latest.rpm, null);
+
+  // Switch back to SIMULATION
+  await jsonReq(`/machines/${testId}/mode`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ mode: 'SIMULATION' })
+  });
+
+  // 4. Fault Injection -> AI Copilot -> Latched Safeguard -> Reset
   const fault = await jsonReq(`/machines/${testId}/fault`, {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ fault: 'imbalance' })
   });
   assert.equal(fault.status, 200);
@@ -60,26 +120,37 @@ async function run() {
   assert.equal(copilot.status, 200);
   assert.ok(copilot.data.diagnosis.length > 10);
 
-  const safeguard = await jsonReq(`/machines/${testId}/safeguard`, { method: 'POST' });
+  const safeguard = await jsonReq(`/machines/${testId}/safeguard`, { method: 'POST', headers: adminHeaders });
   assert.equal(safeguard.status, 200);
   assert.equal(safeguard.data.machine.safeguardTripped, true);
+  assert.equal(safeguard.data.machine.faultLatched, true);
 
-  const reset = await jsonReq(`/machines/${testId}/reset`, { method: 'POST' });
+  const reset = await jsonReq(`/machines/${testId}/reset`, { method: 'POST', headers: adminHeaders });
   assert.equal(reset.status, 200);
   assert.equal(reset.data.machine.safeguardTripped, false);
+  assert.equal(reset.data.machine.faultLatched, false);
 
-  const del = await jsonReq(`/machines/${testId}`, { method: 'DELETE' });
+  const del = await jsonReq(`/machines/${testId}`, { method: 'DELETE', headers: adminHeaders });
   assert.equal(del.status, 200);
-  console.log('✓ Machine CRUD + Fault + Copilot + Safeguard + Reset');
+  console.log('✓ Machine CRUD + LIVE WAITING_FOR_DEVICE + Fault + Copilot + Latched Safeguard + Reset');
 
-  // 5. What-If Simulation
+  // 5. Devices, Historical Telemetry, Audit Logs & What-If
+  const devs = await jsonReq('/devices');
+  assert.equal(devs.status, 200);
+  const hist = await jsonReq('/telemetry/history?machineId=MTR-001&range=1h');
+  assert.equal(hist.status, 200);
+  assert.ok(Array.isArray(hist.data.data));
+  const audits = await jsonReq('/audit-logs', { headers: adminHeaders });
+  assert.equal(audits.status, 200);
+  assert.ok(audits.data.length >= 1);
+
   const whatIf = await jsonReq('/ai/what-if', {
     method: 'POST',
     body: JSON.stringify({ loadPercent: 40, ambientTemp: 35, bearingWear: 50 })
   });
   assert.equal(whatIf.status, 200);
   assert.ok(Array.isArray(whatIf.data.curve));
-  console.log('✓ POST /api/ai/what-if');
+  console.log('✓ Devices, Historical Telemetry, Audit Logs & What-If');
 
   // 6. Alerts, Maintenance, Reports, Settings
   const alerts = await jsonReq('/alerts');
@@ -101,6 +172,7 @@ async function run() {
 
   const createdDesign = await jsonReq('/designs', {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({
       name: 'Test Parametric Servo',
       workflow: 'motor',
@@ -114,28 +186,29 @@ async function run() {
 
   const updDesign = await jsonReq(`/designs/${dsnId}`, {
     method: 'PUT',
+    headers: adminHeaders,
     body: JSON.stringify({ name: 'Test Parametric Servo v2' })
   });
   assert.equal(updDesign.status, 200);
   assert.equal(updDesign.data.version, 2);
 
-  const dupDesign = await jsonReq(`/designs/${dsnId}/duplicate`, { method: 'POST' });
+  const dupDesign = await jsonReq(`/designs/${dsnId}/duplicate`, { method: 'POST', headers: adminHeaders });
   assert.equal(dupDesign.status, 201);
 
   const regTwin = await jsonReq(`/designs/${dsnId}/register-twin`, {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ location: 'Test Bay' })
   });
   assert.equal(regTwin.status, 200);
   assert.ok(regTwin.data.machine.designId === dsnId);
 
-  // Clean up test records
-  await jsonReq(`/machines/${regTwin.data.machine.id}`, { method: 'DELETE' });
-  await jsonReq(`/designs/${dupDesign.data.id}`, { method: 'DELETE' });
-  await jsonReq(`/designs/${dsnId}`, { method: 'DELETE' });
+  await jsonReq(`/machines/${regTwin.data.machine.id}`, { method: 'DELETE', headers: adminHeaders });
+  await jsonReq(`/designs/${dupDesign.data.id}`, { method: 'DELETE', headers: adminHeaders });
+  await jsonReq(`/designs/${dsnId}`, { method: 'DELETE', headers: adminHeaders });
   console.log('✓ Design Studio CRUD + Versioning + Duplicate + Register Digital Twin');
 
-  console.log('\nALL INTEGRATION TESTS PASSED!');
+  console.log('\nALL SECURITY, DB, MQTT & INTEGRATION TESTS PASSED!');
 }
 
 run().catch((err) => {

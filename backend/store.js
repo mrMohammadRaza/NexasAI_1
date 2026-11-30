@@ -22,8 +22,28 @@ const defaultData = {
       email: 'engineer@nexustwin.ai',
       passwordHash: bcrypt.hashSync('engineer123', 8),
       role: 'Reliability Engineer'
+    },
+    {
+      id: 'usr-3',
+      name: 'Floor Operator',
+      email: 'operator@nexustwin.ai',
+      passwordHash: bcrypt.hashSync('operator123', 8),
+      role: 'Operator'
+    },
+    {
+      id: 'usr-4',
+      name: 'Plant Viewer',
+      email: 'viewer@nexustwin.ai',
+      passwordHash: bcrypt.hashSync('viewer123', 8),
+      role: 'Viewer'
     }
   ],
+  devices: [
+    { deviceId: 'ESP32-NODE-01', machineId: 'MTR-001', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 },
+    { deviceId: 'ESP32-NODE-02', machineId: 'MTR-002', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 },
+    { deviceId: 'ESP32-NODE-03', machineId: 'MTR-003', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 }
+  ],
+  auditLogs: [],
   machines: [
     {
       id: 'MTR-001',
@@ -187,6 +207,9 @@ function ensureDb() {
     if (!parsed.designs || !parsed.designs.length) {
       parsed.designs = JSON.parse(JSON.stringify(defaultData.designs));
     }
+    if (!parsed.devices) parsed.devices = JSON.parse(JSON.stringify(defaultData.devices));
+    if (!parsed.auditLogs) parsed.auditLogs = [];
+    if (!parsed.telemetryHistory) parsed.telemetryHistory = {};
     return parsed;
   } catch {
     return JSON.parse(JSON.stringify(defaultData));
