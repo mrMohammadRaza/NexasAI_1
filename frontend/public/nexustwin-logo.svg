@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="ntGrad1" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="50%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <linearGradient id="ntGrad2" x1="28" y1="28" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+  </defs>
+  <!-- Outer Hexagonal Cyber-Physical Frame -->
+  <polygon
+    points="64,8 112,36 112,92 64,120 16,92 16,36"
+    fill="#020617"
+    stroke="url(#ntGrad1)"
+    stroke-width="5"
+    stroke-linejoin="round"
+  />
+  <!-- Interlocking Twin Rings (Physical + Digital Twin) -->
+  <circle cx="52" cy="64" r="22" stroke="#22d3ee" stroke-width="4.5" stroke-dasharray="10 5" />
+  <circle cx="76" cy="64" r="22" stroke="#818cf8" stroke-width="4.5" />
+  <!-- Rotor Core Pulse -->
+  <circle cx="64" cy="64" r="9" fill="url(#ntGrad2)" />
+  <circle cx="64" cy="64" r="3.5" fill="#ffffff" />
+</svg>
