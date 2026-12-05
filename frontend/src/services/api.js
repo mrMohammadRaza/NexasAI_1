@@ -57,8 +57,9 @@ async function request(path, options = {}, retried = false) {
   }
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || 'Request failed');
+    const fallbackError = res.statusText ? `HTTP ${res.status} ${res.statusText}` : `HTTP ${res.status} Request failed`;
+    const err = await res.json().catch(() => ({ error: fallbackError }));
+    throw new Error(err.error || fallbackError);
   }
   return res.json();
 }

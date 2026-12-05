@@ -28,10 +28,15 @@ const {
 
 const app = express();
 const server = http.createServer(app);
-const ALLOWED_ORIGINS = (process.env.FRONTEND_ORIGINS || process.env.FRONTEND_ORIGIN || 'http://localhost:5173,http://localhost:80,http://localhost')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
+const ALLOWED_ORIGINS = [
+  ...(process.env.FRONTEND_ORIGINS || process.env.FRONTEND_ORIGIN || 'http://localhost:5173,http://localhost:80,http://localhost')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  ...[process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
+    .filter(Boolean)
+    .map((host) => (host.startsWith('http') ? host : `https://${host}`))
+];
 
 const corsOriginValidator = (origin, callback) => {
   if (!origin || ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
