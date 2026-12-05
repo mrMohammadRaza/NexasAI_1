@@ -5,10 +5,42 @@ const WS_URL = import.meta.env.VITE_WS_URL || '/';
 
 export const socket = io(WS_URL, {
   transports: ['websocket', 'polling'],
-  autoConnect: true
+  autoConnect: false
 });
 
-async function request(path, options = {}) {
+export function connectSocket(token) {
+  if (!token) return;
+  socket.auth = { token };
+  if (socket.connected) socket.disconnect();
+  socket.connect();
+}
+
+export function disconnectSocket() {
+  socket.auth = {};
+  if (socket.connected) socket.disconnect();
+}
+
+async function tryRefresh() {
+  const refreshToken = localStorage.getItem('nexustwin_refresh_token');
+  if (!refreshToken) return null;
+  const res = await fetch(`${API_BASE}/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken })
+  });
+  if (!res.ok) {
+    localStorage.removeItem('nexustwin_token');
+    localStorage.removeItem('nexustwin_refresh_token');
+    return null;
+  }
+  const data = await res.json();
+  localStorage.setItem('nexustwin_token', data.token);
+  localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
+  connectSocket(data.token);
+  return data.token;
+}
+
+async function request(path, options = {}, retried = false) {
   const token = localStorage.getItem('nexustwin_token');
   const res = await fetch(`${API_BASE}${path}`, {
     headers: {
@@ -18,6 +50,12 @@ async function request(path, options = {}) {
     },
     ...options
   });
+
+  if (res.status === 401 && !retried && !path.startsWith('/auth/')) {
+    const newToken = await tryRefresh();
+    if (newToken) return request(path, options, true);
+  }
+
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || 'Request failed');
@@ -26,7 +64,30 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  login: (email, password) => request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  login: async (email, password) => {
+    const data = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
+    localStorage.setItem('nexustwin_token', data.token);
+    localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
+    connectSocket(data.token);
+    return data;
+  },
+  register: async (name, email, password) => {
+    const data = await request('/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password }) });
+    localStorage.setItem('nexustwin_token', data.token);
+    localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
+    connectSocket(data.token);
+    return data;
+  },
+  logout: async () => {
+    const refreshToken = localStorage.getItem('nexustwin_refresh_token');
+    try {
+      await request('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) });
+    } finally {
+      localStorage.removeItem('nexustwin_token');
+      localStorage.removeItem('nexustwin_refresh_token');
+      disconnectSocket();
+    }
+  },
   getMe: () => request('/auth/me'),
   getHealth: () => request('/health'),
   getMachines: () => request('/machines'),

@@ -7,37 +7,57 @@ const DB_FILE = process.env.VERCEL
   ? path.join(os.tmpdir(), 'nexustwin_db.json')
   : path.join(__dirname, 'data', 'db.json');
 
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+const defaultUsers = IS_PROD
+  ? []
+  : [
+      {
+        id: 'usr-0',
+        name: 'Super Admin',
+        email: 'superadmin@nexustwin.ai',
+        passwordHash: bcrypt.hashSync('super123', 10),
+        role: 'Super Admin'
+      },
+      {
+        id: 'usr-1',
+        name: 'Admin Engineer',
+        email: 'admin@nexustwin.ai',
+        passwordHash: bcrypt.hashSync('admin123', 10),
+        role: 'Admin'
+      },
+      {
+        id: 'usr-2',
+        name: 'Reliability Lead',
+        email: 'engineer@nexustwin.ai',
+        passwordHash: bcrypt.hashSync('engineer123', 10),
+        role: 'Reliability Engineer'
+      },
+      {
+        id: 'usr-3',
+        name: 'Maintenance Lead',
+        email: 'maint@nexustwin.ai',
+        passwordHash: bcrypt.hashSync('maint123', 10),
+        role: 'Maintenance Engineer'
+      },
+      {
+        id: 'usr-4',
+        name: 'Floor Operator',
+        email: 'operator@nexustwin.ai',
+        passwordHash: bcrypt.hashSync('operator123', 10),
+        role: 'Operator'
+      },
+      {
+        id: 'usr-5',
+        name: 'Plant Viewer',
+        email: 'viewer@nexustwin.ai',
+        passwordHash: bcrypt.hashSync('viewer123', 10),
+        role: 'Viewer'
+      }
+    ];
+
 const defaultData = {
-  users: [
-    {
-      id: 'usr-1',
-      name: 'Admin Engineer',
-      email: 'admin@nexustwin.ai',
-      passwordHash: bcrypt.hashSync('admin123', 8),
-      role: 'Admin'
-    },
-    {
-      id: 'usr-2',
-      name: 'Reliability Lead',
-      email: 'engineer@nexustwin.ai',
-      passwordHash: bcrypt.hashSync('engineer123', 8),
-      role: 'Reliability Engineer'
-    },
-    {
-      id: 'usr-3',
-      name: 'Floor Operator',
-      email: 'operator@nexustwin.ai',
-      passwordHash: bcrypt.hashSync('operator123', 8),
-      role: 'Operator'
-    },
-    {
-      id: 'usr-4',
-      name: 'Plant Viewer',
-      email: 'viewer@nexustwin.ai',
-      passwordHash: bcrypt.hashSync('viewer123', 8),
-      role: 'Viewer'
-    }
-  ],
+  users: defaultUsers,
   devices: [
     { deviceId: 'ESP32-NODE-01', machineId: 'MTR-001', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 },
     { deviceId: 'ESP32-NODE-02', machineId: 'MTR-002', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 },

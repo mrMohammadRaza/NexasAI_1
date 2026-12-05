@@ -1,19 +1,39 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 
-// Never hardcode a static secret in production; generate ephemeral dev secret if unset
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
-const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || crypto.randomBytes(32).toString('hex');
+const IS_PROD = process.env.NODE_ENV === 'production' && !process.env.VERCEL_DEV;
 
-const ROLES = ['Super Admin', 'Admin', 'Reliability Engineer', 'Maintenance Engineer', 'Operator', 'Viewer'];
-const revokedTokens = new Set();
+function resolveSecret(envName) {
+  const val = process.env[envName];
+  const isPlaceholder = !val || val.includes('change_this') || val.length < 16;
+  if (process.env.NODE_ENV === 'production' && isPlaceholder) {
+    throw new Error(`[SECURITY FATAL] Missing or weak required environment variable in production: ${envName}`);
+  }
+  return val || crypto.randomBytes(32).toString('hex');
+}
+
+const JWT_SECRET = resolveSecret('JWT_SECRET');
+const REFRESH_SECRET = resolveSecret('JWT_REFRESH_SECRET');
+
+const ROLES = [
+  'Super Admin',
+  'Admin',
+  'Reliability Engineer',
+  'Maintenance Engineer',
+  'Operator',
+  'Viewer'
+];
+
+// In-memory session & revocation stores
+const revokedAccessTokens = new Set();
+const activeRefreshSessions = new Map(); // jti -> { userId, expiresAt }
 
 function sanitizeObject(obj) {
   if (!obj || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) return obj.map(sanitizeObject);
   const clean = {};
   for (const [k, v] of Object.entries(obj)) {
-    if (k.startsWith('$') || k.includes('.')) continue; // Prevent NoSQL operator injection
+    if (k.startsWith('$') || k.includes('.')) continue;
     clean[k] = sanitizeObject(v);
   }
   return clean;
@@ -26,24 +46,60 @@ function sanitizeInput(req, _res, next) {
 }
 
 function issueTokens(user) {
-  const payload = { id: user.id, email: user.email, role: user.role, name: user.name };
-  const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '2h' });
-  const refreshToken = jwt.sign({ id: user.id, type: 'refresh' }, REFRESH_SECRET, { expiresIn: '7d' });
+  const accessJti = crypto.randomUUID();
+  const refreshJti = crypto.randomUUID();
+  const payload = { id: user.id, email: user.email, role: user.role, name: user.name, jti: accessJti };
+  const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '1h' });
+  const refreshToken = jwt.sign({ id: user.id, type: 'refresh', jti: refreshJti }, REFRESH_SECRET, { expiresIn: '7d' });
+
+  activeRefreshSessions.set(refreshJti, {
+    userId: user.id,
+    expiresAt: Date.now() + 7 * 86400000
+  });
   return { token, refreshToken };
 }
 
 function verifyAccessToken(token) {
-  if (!token || revokedTokens.has(token)) return null;
-  return jwt.verify(token, JWT_SECRET);
+  if (!token || revokedAccessTokens.has(token)) return null;
+  const decoded = jwt.verify(token, JWT_SECRET);
+  if (decoded?.jti && revokedAccessTokens.has(decoded.jti)) return null;
+  return decoded;
 }
 
-function verifyRefreshToken(token) {
-  if (!token || revokedTokens.has(token)) return null;
-  return jwt.verify(token, REFRESH_SECRET);
+function rotateRefreshToken(oldRefreshToken, findUserById) {
+  const decoded = jwt.verify(oldRefreshToken, REFRESH_SECRET);
+  if (!decoded || decoded.type !== 'refresh' || !decoded.jti) return null;
+  const session = activeRefreshSessions.get(decoded.jti);
+  if (!session || session.expiresAt < Date.now()) {
+    activeRefreshSessions.delete(decoded.jti);
+    return null;
+  }
+  // One-time rotation: invalidate old refresh session immediately
+  activeRefreshSessions.delete(decoded.jti);
+  const user = findUserById(decoded.id);
+  if (!user) return null;
+  return { user, ...issueTokens(user) };
 }
 
-function revokeToken(token) {
-  if (token) revokedTokens.add(token);
+function revokeSession(accessToken, refreshToken, userId) {
+  if (accessToken) {
+    revokedAccessTokens.add(accessToken);
+    try {
+      const dec = jwt.decode(accessToken);
+      if (dec?.jti) revokedAccessTokens.add(dec.jti);
+    } catch { /* ignore */ }
+  }
+  if (refreshToken) {
+    try {
+      const dec = jwt.decode(refreshToken);
+      if (dec?.jti) activeRefreshSessions.delete(dec.jti);
+    } catch { /* ignore */ }
+  }
+  if (userId) {
+    for (const [jti, sess] of activeRefreshSessions.entries()) {
+      if (sess.userId === userId) activeRefreshSessions.delete(jti);
+    }
+  }
 }
 
 function requireAuth(req, res, next) {
@@ -71,6 +127,12 @@ function requireRole(...allowedRoles) {
   };
 }
 
+function sanitizeUser(user) {
+  if (!user) return null;
+  const { passwordHash, ...safe } = user;
+  return safe;
+}
+
 function recordAudit(db, saveDb, user, action, target, details = '') {
   if (!db.auditLogs) db.auditLogs = [];
   db.auditLogs.unshift({
@@ -82,19 +144,22 @@ function recordAudit(db, saveDb, user, action, target, details = '') {
     target,
     details
   });
-  db.auditLogs = db.auditLogs.slice(0, 200);
+  db.auditLogs = db.auditLogs.slice(0, 300);
   saveDb();
 }
 
 module.exports = {
+  IS_PROD,
   JWT_SECRET,
+  REFRESH_SECRET,
   ROLES,
   sanitizeInput,
   issueTokens,
   verifyAccessToken,
-  verifyRefreshToken,
-  revokeToken,
+  rotateRefreshToken,
+  revokeSession,
   requireAuth,
   requireRole,
+  sanitizeUser,
   recordAudit
 };

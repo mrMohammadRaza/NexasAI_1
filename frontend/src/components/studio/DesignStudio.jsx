@@ -230,15 +230,15 @@ export default function DesignStudio({
   return (
     <div className="space-y-4">
       {/* Top CAD Toolbar */}
-      <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
+      <div className="skeuo-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <input
             value={projectName}
             onChange={(e) => setProjectName(e.target.value)}
-            className="glass-input rounded-xl px-3 py-1.5 text-sm font-semibold text-white w-56"
+            className="skeuo-input rounded-xl px-3 py-1.5 text-sm font-semibold text-[#33271F] w-56"
             placeholder="Project Name"
           />
-          <div className="flex items-center gap-1 rounded-xl p-1 glass-pill text-xs">
+          <div className="flex items-center gap-1 rounded-xl p-1 skeuo-btn-secondary text-xs">
             {[
               { id: 'motor', label: 'Motor Designer', icon: Cpu },
               { id: 'equipment', label: 'Equipment', icon: Wrench },
@@ -250,7 +250,7 @@ export default function DesignStudio({
                   key={w.id}
                   onClick={() => setWorkflow(w.id)}
                   className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-medium transition ${
-                    workflow === w.id ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40' : 'text-slate-400 hover:text-white'
+                    workflow === w.id ? 'bg-[#C49A52]/25 text-[#33271F] border border-[#C49A52]' : 'text-[#897D70] hover:text-[#33271F]'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" /> {w.label}
@@ -261,20 +261,20 @@ export default function DesignStudio({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <button onClick={handleUndo} disabled={!undoStack.length} className="glass-pill rounded-lg p-2 text-slate-300 disabled:opacity-35 hover:text-white" title="Undo"><Undo2 className="h-4 w-4" /></button>
-          <button onClick={handleRedo} disabled={!redoStack.length} className="glass-pill rounded-lg p-2 text-slate-300 disabled:opacity-35 hover:text-white" title="Redo"><Redo2 className="h-4 w-4" /></button>
-          <button onClick={handleSaveDesign} className="glass-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-slate-100 hover:border-cyan-400/50">
-            <Save className="h-3.5 w-3.5 text-cyan-400" /> Save
+          <button onClick={handleUndo} disabled={!undoStack.length} className="skeuo-btn-secondary rounded-lg p-2 text-[#50382C] disabled:opacity-35 hover:text-[#33271F]" title="Undo"><Undo2 className="h-4 w-4" /></button>
+          <button onClick={handleRedo} disabled={!redoStack.length} className="skeuo-btn-secondary rounded-lg p-2 text-[#50382C] disabled:opacity-35 hover:text-[#33271F]" title="Redo"><Redo2 className="h-4 w-4" /></button>
+          <button onClick={handleSaveDesign} className="skeuo-btn-secondary flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-[#33271F] hover:border-cyan-400/50">
+            <Save className="h-3.5 w-3.5 text-[#9F742E]" /> Save
           </button>
-          <button onClick={handleExportGlb} className="glass-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-400/50">
+          <button onClick={handleExportGlb} className="skeuo-btn-secondary flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-[#33271F] hover:border-cyan-400/50">
             <Download className="h-3.5 w-3.5" /> .GLB
           </button>
-          <button onClick={handleExportSpecJson} className="glass-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-400/50">
+          <button onClick={handleExportSpecJson} className="skeuo-btn-secondary flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-[#33271F] hover:border-cyan-400/50">
             <Download className="h-3.5 w-3.5" /> Spec
           </button>
           <button
             onClick={handleRegisterTwin}
-            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg shadow-cyan-500/25 hover:scale-[1.02] transition"
+            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r skeuo-btn-primary px-3.5 py-1.5 text-xs font-bold text-[#FFFDF8] shadow-lg shadow-[#50382C]/20 hover:scale-[1.02] transition"
           >
             <Sparkles className="h-3.5 w-3.5" /> Register as Digital Twin
           </button>
@@ -282,23 +282,23 @@ export default function DesignStudio({
       </div>
 
       {statusMsg && (
-        <div className="glass-pill flex items-center justify-between rounded-xl px-4 py-2 text-xs text-cyan-300">
+        <div className="skeuo-btn-secondary flex items-center justify-between rounded-xl px-4 py-2 text-xs text-[#50382C]">
           <span>{statusMsg}</span>
-          <button onClick={() => setStatusMsg('')} className="text-slate-400 hover:text-white">✕</button>
+          <button onClick={() => setStatusMsg('')} className="text-[#897D70] hover:text-[#33271F]">✕</button>
         </div>
       )}
 
       {/* Main 3-Column CAD Workspace */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* LEFT PANEL: Library & Saved Projects */}
-        <div className="xl:col-span-3 glass-panel rounded-2xl p-4 flex flex-col max-h-[640px] space-y-3">
+        <div className="xl:col-span-3 skeuo-card rounded-2xl p-4 flex flex-col max-h-[640px] space-y-3">
           <div className="relative">
-            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+            <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-[#897D70]" />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search motors, pumps, sensors..."
-              className="glass-input w-full rounded-xl pl-8 pr-3 py-1.5 text-xs"
+              className="skeuo-input w-full rounded-xl pl-8 pr-3 py-1.5 text-xs"
             />
           </div>
 
@@ -310,7 +310,7 @@ export default function DesignStudio({
                     key={cat}
                     onClick={() => setMotorFilter(cat)}
                     className={`rounded-lg px-2 py-1 text-[10px] font-semibold ${
-                      motorFilter === cat ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-white'
+                      motorFilter === cat ? 'bg-[#C49A52]/20 text-[#50382C] border border-[#C49A52]' : 'text-[#897D70] hover:text-[#33271F]'
                     }`}
                   >
                     {cat}
@@ -324,15 +324,15 @@ export default function DesignStudio({
                     onClick={() => selectMotorTemplate(tpl)}
                     className={`w-full rounded-xl border p-2.5 text-left transition ${
                       motorTemplateId === tpl.id
-                        ? 'border-cyan-400/60 bg-cyan-500/15'
-                        : 'border-slate-800/80 bg-slate-950/50 hover:border-slate-600'
+                        ? 'border-[#C49A52] bg-[#C49A52]/15'
+                        : 'border-[#D8C9B4] bg-[#F7F0E3] hover:border-slate-600'
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white">{tpl.name}</span>
-                      <span className="text-[10px] font-mono text-cyan-300">{tpl.specs.powerKw} kW</span>
+                      <span className="text-xs font-bold text-[#33271F]">{tpl.name}</span>
+                      <span className="text-[10px] font-mono text-[#50382C]">{tpl.specs.powerKw} kW</span>
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">{tpl.frame} • {tpl.specs.ratedRpm} RPM • {tpl.specs.ipRating}</div>
+                    <div className="text-[10px] text-[#897D70] mt-0.5">{tpl.frame} • {tpl.specs.ratedRpm} RPM • {tpl.specs.ipRating}</div>
                   </button>
                 ))}
               </div>
@@ -349,7 +349,7 @@ export default function DesignStudio({
                     key={cat.id}
                     onClick={() => setEquipFilter(cat.id)}
                     className={`rounded-lg px-2.5 py-1 text-[10px] font-semibold ${
-                      equipFilter === cat.id ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-white'
+                      equipFilter === cat.id ? 'bg-[#C49A52]/20 text-[#50382C] border border-[#C49A52]' : 'text-[#897D70] hover:text-[#33271F]'
                     }`}
                   >
                     {cat.label}
@@ -358,16 +358,16 @@ export default function DesignStudio({
               </div>
               <div className="flex-1 overflow-y-auto space-y-2 pr-1">
                 {filteredEquip.map((eq) => (
-                  <div key={eq.id} className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-2.5 space-y-1.5">
+                  <div key={eq.id} className="rounded-xl border border-[#D8C9B4] bg-[#F7F0E3] p-2.5 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="text-xs font-bold text-white">{eq.name}</div>
-                        <div className="text-[10px] text-slate-400">{eq.dimensionsMm} mm • {eq.material}</div>
-                        <div className="text-[10px] text-cyan-300/90 mt-0.5">{eq.specs}</div>
+                        <div className="text-xs font-bold text-[#33271F]">{eq.name}</div>
+                        <div className="text-[10px] text-[#897D70]">{eq.dimensionsMm} mm • {eq.material}</div>
+                        <div className="text-[10px] text-[#897D70] mt-0.5">{eq.specs}</div>
                       </div>
                       <button
                         onClick={() => addEquipmentToAssembly(eq)}
-                        className="shrink-0 rounded-lg bg-cyan-500/20 border border-cyan-500/40 p-1.5 text-cyan-300 hover:bg-cyan-500/30"
+                        className="shrink-0 rounded-lg bg-[#C49A52]/20 border border-[#C49A52] p-1.5 text-[#50382C] hover:bg-cyan-500/30"
                         title="Add to Assembly"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -380,11 +380,11 @@ export default function DesignStudio({
           )}
 
           {/* Saved Designs Quick Switcher */}
-          <div className="border-t border-slate-800/80 pt-2">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Saved Projects ({designs.length})</div>
+          <div className="border-t border-[#D8C9B4] pt-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[#897D70] mb-1.5">Saved Projects ({designs.length})</div>
             <div className="max-h-24 overflow-y-auto space-y-1">
               {designs.map((d) => (
-                <div key={d.id} className="flex items-center justify-between rounded-lg bg-slate-950/60 px-2 py-1 text-[11px]">
+                <div key={d.id} className="flex items-center justify-between rounded-lg bg-[#F7F0E3] px-2 py-1 text-[11px]">
                   <button
                     onClick={() => {
                       setActiveDesignId(d.id);
@@ -396,16 +396,16 @@ export default function DesignStudio({
                       if (d.sensorMappings) setSensorMappings(d.sensorMappings);
                       setStatusMsg(`Loaded saved project ${d.name} (v${d.version})`);
                     }}
-                    className="truncate text-left text-slate-200 hover:text-cyan-300"
+                    className="truncate text-left text-[#33271F] hover:text-[#50382C]"
                   >
-                    {d.name} <span className="text-slate-500">v{d.version}</span>
+                    {d.name} <span className="text-[#897D70]">v{d.version}</span>
                   </button>
                   <button
                     onClick={async () => {
                       await api.duplicateDesign(d.id);
                       onDesignsChange?.(await api.getDesigns());
                     }}
-                    className="text-slate-500 hover:text-cyan-300 ml-1"
+                    className="text-[#897D70] hover:text-[#50382C] ml-1"
                     title="Duplicate"
                   >
                     <Copy className="h-3 w-3" />
@@ -417,15 +417,15 @@ export default function DesignStudio({
         </div>
 
         {/* CENTER PANEL: 3D CAD Viewport */}
-        <div className="xl:col-span-6 glass-panel relative rounded-2xl overflow-hidden min-h-[540px] h-[640px]">
+        <div className="xl:col-span-6 skeuo-card relative rounded-2xl overflow-hidden min-h-[540px] h-[640px]">
           <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-            <div className="pointer-events-auto flex items-center gap-1 rounded-xl p-1 glass-pill">
+            <div className="pointer-events-auto flex items-center gap-1 rounded-xl p-1 skeuo-btn-secondary">
               {VIEW_MODES.map((m) => (
                 <button
                   key={m.id}
                   onClick={() => setViewMode(m.id)}
                   className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                    viewMode === m.id ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40' : 'text-slate-300 hover:text-white'
+                    viewMode === m.id ? 'bg-[#C49A52]/25 text-[#33271F] border border-[#C49A52]' : 'text-[#50382C] hover:text-[#33271F]'
                   }`}
                 >
                   {m.label}
@@ -435,14 +435,14 @@ export default function DesignStudio({
             <div className="pointer-events-auto flex items-center gap-1.5">
               <button
                 onClick={() => setShowMeasure((v) => !v)}
-                className={`glass-pill rounded-lg px-2.5 py-1 text-[11px] font-medium ${showMeasure ? '!border-cyan-400 text-cyan-200' : 'text-slate-300'}`}
+                className={`skeuo-btn-secondary rounded-lg px-2.5 py-1 text-[11px] font-medium ${showMeasure ? '!border-cyan-400 text-[#33271F]' : 'text-[#50382C]'}`}
               >
                 {showMeasure ? 'Measure: ON' : 'Measure'}
               </button>
               {isolatedComponent && (
                 <button
                   onClick={() => setIsolatedComponent(null)}
-                  className="glass-pill rounded-lg px-2.5 py-1 text-[11px] text-amber-300"
+                  className="skeuo-btn-secondary rounded-lg px-2.5 py-1 text-[11px] text-[#B8862D]"
                 >
                   Show All Parts
                 </button>
@@ -451,7 +451,7 @@ export default function DesignStudio({
           </div>
 
           <Canvas dpr={[1, 1.5]} shadows camera={{ position: [3.6, 2.2, 4.4], fov: 40 }}>
-            <color attach="background" args={['#020617']} />
+            <color attach="background" args={['#1E1916']} />
             <ambientLight intensity={0.55} />
             <directionalLight position={[6, 9, 5]} intensity={1.6} castShadow />
             <pointLight position={[-4, 3, -3]} intensity={0.9} color="#06b6d4" />
@@ -486,26 +486,26 @@ export default function DesignStudio({
         </div>
 
         {/* RIGHT PANEL: Parametric Controls, Materials & Properties */}
-        <div className="xl:col-span-3 glass-panel rounded-2xl p-4 overflow-y-auto max-h-[640px] space-y-4">
+        <div className="xl:col-span-3 skeuo-card rounded-2xl p-4 overflow-y-auto max-h-[640px] space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-              <Sliders className="h-4 w-4 text-cyan-400" />
+            <h3 className="text-sm font-bold text-[#33271F] flex items-center gap-1.5">
+              <Sliders className="h-4 w-4 text-[#9F742E]" />
               {workflow === 'machine' ? 'Assembly & Transform' : 'Parametric CAD'}
             </h3>
-            <span className="text-[10px] font-mono text-slate-400">{params.mountingStyle?.toUpperCase()}</span>
+            <span className="text-[10px] font-mono text-[#897D70]">{params.mountingStyle?.toUpperCase()}</span>
           </div>
 
           {workflow === 'machine' && selectedAsmItem ? (
             <div className="space-y-3 text-xs">
-              <div className="glass-pill rounded-xl p-2.5">
-                <div className="text-[10px] text-slate-400">Selected Part</div>
-                <div className="font-bold text-cyan-300">{selectedAsmItem.name}</div>
+              <div className="skeuo-btn-secondary rounded-xl p-2.5">
+                <div className="text-[10px] text-[#897D70]">Selected Part</div>
+                <div className="font-bold text-[#50382C]">{selectedAsmItem.name}</div>
               </div>
               {['x', 'y', 'z'].map((axis) => (
                 <div key={axis}>
                   <div className="flex justify-between mb-1">
                     <span>Position {axis.toUpperCase()} (m)</span>
-                    <span className="font-mono text-cyan-300">{selectedAsmItem[axis] || 0}</span>
+                    <span className="font-mono text-[#50382C]">{selectedAsmItem[axis] || 0}</span>
                   </div>
                   <input
                     type="range"
@@ -517,7 +517,7 @@ export default function DesignStudio({
                       const val = Number(e.target.value);
                       setAssembly((prev) => prev.map((a) => (a.uid === selectedUid ? { ...a, [axis]: val } : a)));
                     }}
-                    className="w-full accent-cyan-500"
+                    className="w-full accent-[#C49A52]"
                   />
                 </div>
               ))}
@@ -526,7 +526,7 @@ export default function DesignStudio({
                   // Snap to shaft centerline Y=0, Z=0
                   setAssembly((prev) => prev.map((a) => (a.uid === selectedUid ? { ...a, y: 0, z: 0 } : a)));
                 }}
-                className="w-full glass-pill rounded-xl py-1.5 text-xs font-semibold text-cyan-300 hover:border-cyan-400/50"
+                className="w-full skeuo-btn-secondary rounded-xl py-1.5 text-xs font-semibold text-[#50382C] hover:border-cyan-400/50"
               >
                 Align to Shaft Centerline (Y=0, Z=0)
               </button>
@@ -543,19 +543,19 @@ export default function DesignStudio({
 
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">Housing Style</label>
-                  <select value={params.housingStyle} onChange={(e) => updateParam('housingStyle', e.target.value)} className="glass-input w-full rounded-lg px-2 py-1 text-xs">
-                    <option value="finned" className="bg-slate-950">Finned TEFC</option>
-                    <option value="smooth" className="bg-slate-950">Smooth DC</option>
-                    <option value="slotted" className="bg-slate-950">Slotted ODP</option>
-                    <option value="square" className="bg-slate-950">Square Servo</option>
+                  <label className="block text-[10px] text-[#897D70] mb-1">Housing Style</label>
+                  <select value={params.housingStyle} onChange={(e) => updateParam('housingStyle', e.target.value)} className="skeuo-input w-full rounded-lg px-2 py-1 text-xs">
+                    <option value="finned" className="bg-[#FFF9EE]">Finned TEFC</option>
+                    <option value="smooth" className="bg-[#FFF9EE]">Smooth DC</option>
+                    <option value="slotted" className="bg-[#FFF9EE]">Slotted ODP</option>
+                    <option value="square" className="bg-[#FFF9EE]">Square Servo</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">Mounting</label>
-                  <select value={params.mountingStyle} onChange={(e) => updateParam('mountingStyle', e.target.value)} className="glass-input w-full rounded-lg px-2 py-1 text-xs">
-                    <option value="foot" className="bg-slate-950">B3 Foot</option>
-                    <option value="flange" className="bg-slate-950">B5 Flange</option>
+                  <label className="block text-[10px] text-[#897D70] mb-1">Mounting</label>
+                  <select value={params.mountingStyle} onChange={(e) => updateParam('mountingStyle', e.target.value)} className="skeuo-input w-full rounded-lg px-2 py-1 text-xs">
+                    <option value="foot" className="bg-[#FFF9EE]">B3 Foot</option>
+                    <option value="flange" className="bg-[#FFF9EE]">B5 Flange</option>
                   </select>
                 </div>
               </div>
@@ -563,8 +563,8 @@ export default function DesignStudio({
           )}
 
           {/* Material & Appearance Editor */}
-          <div className="border-t border-slate-800/80 pt-3 space-y-2">
-            <div className="text-[11px] font-bold text-slate-200">PBR Material Preset</div>
+          <div className="border-t border-[#D8C9B4] pt-3 space-y-2">
+            <div className="text-[11px] font-bold text-[#33271F]">PBR Material Preset</div>
             <div className="grid grid-cols-4 gap-1.5">
               {PBR_MATERIALS.map((mat) => (
                 <button
@@ -572,7 +572,7 @@ export default function DesignStudio({
                   onClick={() => updateParam('materialId', mat.id)}
                   title={mat.name}
                   className={`h-7 rounded-lg border transition ${
-                    params.materialId === mat.id ? 'border-cyan-400 ring-2 ring-cyan-400/30' : 'border-slate-700'
+                    params.materialId === mat.id ? 'border-cyan-400 ring-2 ring-cyan-400/30' : 'border-[#CBB9A0]'
                   }`}
                   style={{ backgroundColor: mat.color }}
                 />
@@ -581,21 +581,21 @@ export default function DesignStudio({
           </div>
 
           {/* Electrical Specs (Clearly separated from Geometry) */}
-          <div className="border-t border-slate-800/80 pt-3 space-y-1.5 text-[11px]">
-            <div className="font-bold text-slate-200">Electrical Rating (Template Spec)</div>
-            <div className="flex justify-between"><span className="text-slate-400">Power / Voltage</span><span className="font-mono text-white">{specs.powerKw} kW / {specs.voltage}V</span></div>
-            <div className="flex justify-between"><span className="text-slate-400">Rated Speed</span><span className="font-mono text-cyan-300">{specs.ratedRpm} RPM</span></div>
-            <div className="flex justify-between"><span className="text-slate-400">Cooling / IP</span><span className="font-mono text-slate-200">{specs.ipRating}</span></div>
-            <p className="text-[10px] text-slate-500 italic">Geometric edits represent preliminary CAD models; electrical ratings require separate validation.</p>
+          <div className="border-t border-[#D8C9B4] pt-3 space-y-1.5 text-[11px]">
+            <div className="font-bold text-[#33271F]">Electrical Rating (Template Spec)</div>
+            <div className="flex justify-between"><span className="text-[#897D70]">Power / Voltage</span><span className="font-mono text-[#33271F]">{specs.powerKw} kW / {specs.voltage}V</span></div>
+            <div className="flex justify-between"><span className="text-[#897D70]">Rated Speed</span><span className="font-mono text-[#50382C]">{specs.ratedRpm} RPM</span></div>
+            <div className="flex justify-between"><span className="text-[#897D70]">Cooling / IP</span><span className="font-mono text-[#33271F]">{specs.ipRating}</span></div>
+            <p className="text-[10px] text-[#897D70] italic">Geometric edits represent preliminary CAD models; electrical ratings require separate validation.</p>
           </div>
 
           {selectedComponent && (
-            <div className="glass-pill rounded-xl p-3 text-xs space-y-1.5">
+            <div className="skeuo-btn-secondary rounded-xl p-3 text-xs space-y-1.5">
               <div className="flex justify-between items-center">
-                <span className="font-bold text-cyan-300">{selectedComponent.replace(/_/g, ' ')}</span>
-                <button onClick={() => setIsolatedComponent(selectedComponent)} className="text-[10px] text-amber-300 underline">Isolate</button>
+                <span className="font-bold text-[#50382C]">{selectedComponent.replace(/_/g, ' ')}</span>
+                <button onClick={() => setIsolatedComponent(selectedComponent)} className="text-[10px] text-[#B8862D] underline">Isolate</button>
               </div>
-              <div className="text-[10px] text-slate-400">Material: {PBR_MATERIALS.find((m) => m.id === params.materialId)?.name}</div>
+              <div className="text-[10px] text-[#897D70]">Material: {PBR_MATERIALS.find((m) => m.id === params.materialId)?.name}</div>
             </div>
           )}
         </div>
@@ -603,11 +603,11 @@ export default function DesignStudio({
 
       {/* BOTTOM PANEL: Hierarchy, Validation & Sensor Mapping */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="glass-panel rounded-2xl p-4 space-y-2">
-          <div className="text-xs font-bold text-white">Assembly Hierarchy ({assembly.length} Components)</div>
+        <div className="skeuo-card rounded-2xl p-4 space-y-2">
+          <div className="text-xs font-bold text-[#33271F]">Assembly Hierarchy ({assembly.length} Components)</div>
           <div className="max-h-32 overflow-y-auto space-y-1 text-xs">
             {assembly.map((item) => (
-              <div key={item.uid} className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 ${selectedUid === item.uid ? 'bg-cyan-500/15 text-cyan-200' : 'bg-slate-950/60 text-slate-300'}`}>
+              <div key={item.uid} className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 ${selectedUid === item.uid ? 'bg-[#C49A52]/15 text-[#33271F]' : 'bg-[#F7F0E3] text-[#50382C]'}`}>
                 <button onClick={() => setSelectedUid(item.uid)} className="truncate text-left flex-1">
                   {item.category === 'motor' ? '⚙ ' : item.category === 'iot' ? '📡 ' : '🔩 '}
                   {item.name}
@@ -615,7 +615,7 @@ export default function DesignStudio({
                 {item.category !== 'motor' && (
                   <button
                     onClick={() => setAssembly((prev) => prev.filter((x) => x.uid !== item.uid))}
-                    className="text-slate-500 hover:text-red-400 ml-2"
+                    className="text-[#897D70] hover:text-red-400 ml-2"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -625,16 +625,16 @@ export default function DesignStudio({
           </div>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 space-y-2">
-          <div className="text-xs font-bold text-white">Geometric & Compatibility Validation</div>
+        <div className="skeuo-card rounded-2xl p-4 space-y-2">
+          <div className="text-xs font-bold text-[#33271F]">Geometric & Compatibility Validation</div>
           <div className="max-h-32 overflow-y-auto space-y-1.5 text-xs">
             {motorWarnings.length === 0 && assemblyIssues.length === 0 ? (
-              <div className="flex items-center gap-2 text-emerald-400">
+              <div className="flex items-center gap-2 text-[#4E6E52]">
                 <CheckCircle2 className="h-4 w-4" /> All shaft tolerances, clearances & couplings valid.
               </div>
             ) : (
               [...motorWarnings, ...assemblyIssues].map((w, i) => (
-                <div key={i} className={`flex items-start gap-2 rounded-lg p-2 ${w.level === 'error' ? 'bg-red-500/15 text-red-300' : 'bg-amber-500/15 text-amber-300'}`}>
+                <div key={i} className={`flex items-start gap-2 rounded-lg p-2 ${w.level === 'error' ? 'bg-[#A64B3B]/15 text-[#A64B3B]' : 'bg-[#B8862D]/15 text-[#B8862D]'}`}>
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span>{w.msg}</span>
                 </div>
@@ -643,13 +643,13 @@ export default function DesignStudio({
           </div>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 space-y-2">
-          <div className="text-xs font-bold text-white">IoT Sensor Component Mapping</div>
+        <div className="skeuo-card rounded-2xl p-4 space-y-2">
+          <div className="text-xs font-bold text-[#33271F]">IoT Sensor Component Mapping</div>
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             {Object.entries(sensorMappings).map(([channel, comp]) => (
-              <div key={channel} className="glass-pill rounded-lg p-2">
-                <div className="uppercase text-[9px] text-slate-400">{channel} Sensor</div>
-                <div className="font-mono font-semibold text-cyan-300 truncate">{comp}</div>
+              <div key={channel} className="skeuo-btn-secondary rounded-lg p-2">
+                <div className="uppercase text-[9px] text-[#897D70]">{channel} Sensor</div>
+                <div className="font-mono font-semibold text-[#50382C] truncate">{comp}</div>
               </div>
             ))}
           </div>
@@ -663,10 +663,10 @@ function SliderField({ label, value, min, max, onChange }) {
   return (
     <div>
       <div className="flex justify-between mb-1">
-        <span className="text-slate-300">{label}</span>
-        <span className="font-mono font-bold text-cyan-300">{value}</span>
+        <span className="text-[#50382C]">{label}</span>
+        <span className="font-mono font-bold text-[#50382C]">{value}</span>
       </div>
-      <input type="range" min={min} max={max} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-cyan-500" />
+      <input type="range" min={min} max={max} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-[#C49A52]" />
     </div>
   );
 }

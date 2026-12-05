@@ -350,35 +350,35 @@ function AdvancedMotorAssembly({ telemetry, onSelectComponent, xrayMode, explode
         ))}
       </group>
 
-      {/* Floating Glass 3D Telemetry Callout Pills */}
-      <Html position={[1.3 + exp, 0.94, 0]} center distanceFactor={8}>
+      {/* Floating Skeuomorphic 3D Telemetry Callout Pills */}
+      <Html position={[0.95 + exp, 0.72, 0]} center distanceFactor={8}>
         <button
           onClick={() => onSelectComponent?.('DRIVE_END_BEARING')}
-          className="glass-pill flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-medium text-slate-100 shadow-xl hover:border-cyan-400 transition whitespace-nowrap"
+          className="bg-[#FFF9EE]/95 border border-[#C49A52] flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold text-[#33271F] shadow-lg hover:border-[#50382C] transition whitespace-nowrap"
         >
-          <span className={`h-2 w-2 rounded-full ${heat.driveBearing > 0.5 ? 'bg-red-500 animate-ping' : 'bg-emerald-400'}`} />
-          <span className="text-cyan-300 font-semibold">DE Bearing</span>
-          <span className="font-mono text-white tabular-nums">{telemetry?.vibrationRms ?? 0.42} mm/s</span>
+          <span className={`h-2 w-2 rounded-full ${heat.driveBearing > 0.5 ? 'bg-[#A64B3B] animate-ping' : 'bg-[#4E6E52]'}`} />
+          <span className="text-[#50382C] font-bold">DE Bearing</span>
+          <span className="font-semibold text-[#33271F] tabular-nums">{telemetry?.vibrationRms ?? 0.42} mm/s</span>
         </button>
       </Html>
 
-      <Html position={[-0.25, 1.18 + exp * 0.25, 0]} center distanceFactor={8}>
+      <Html position={[-0.45, 1.18 + exp * 0.25, 0]} center distanceFactor={8}>
         <button
           onClick={() => onSelectComponent?.('STATOR_WINDING')}
-          className="glass-pill flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-medium text-slate-200 shadow-xl hover:border-cyan-400 transition whitespace-nowrap"
+          className="bg-[#FFF9EE]/95 border border-[#D8C9B4] flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold text-[#33271F] shadow-lg hover:border-[#C49A52] transition whitespace-nowrap"
         >
-          <span className="text-amber-300 font-semibold">Stator Core</span>
-          <span className="font-mono tabular-nums">{Number(telemetry?.temperature ?? 31.5).toFixed(1)}°C</span>
+          <span className="text-[#9F742E] font-bold">Stator Core</span>
+          <span className="tabular-nums">{Number(telemetry?.temperature ?? 31.5).toFixed(1)}°C</span>
         </button>
       </Html>
 
-      <Html position={[2.2 + exp * 1.1, -0.58, 0]} center distanceFactor={8}>
+      <Html position={[1.55 + exp * 0.7, -0.56, 0]} center distanceFactor={8}>
         <button
           onClick={() => onSelectComponent?.('ROTOR_SHAFT')}
-          className="glass-pill flex items-center gap-2 rounded-full px-2.5 py-0.5 text-[10px] font-medium text-slate-300 shadow-lg hover:border-cyan-400 transition whitespace-nowrap"
+          className="bg-[#FFF9EE]/95 border border-[#D8C9B4] flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold text-[#33271F] shadow-lg hover:border-[#C49A52] transition whitespace-nowrap"
         >
-          <span className="text-indigo-300 font-semibold">Shaft</span>
-          <span className="font-mono tabular-nums">{rpm} RPM</span>
+          <span className="text-[#50382C] font-bold">Shaft</span>
+          <span className="tabular-nums">{rpm} RPM</span>
         </button>
       </Html>
     </group>
@@ -399,45 +399,45 @@ export default function MotorTwin3D({ telemetry, onSelectComponent, designConfig
   );
 
   return (
-    <div className="glass-panel relative h-full w-full min-h-[420px] rounded-2xl overflow-hidden">
-      {/* Top Floating Glass HUD */}
+    <div className="skeuo-card relative h-full w-full min-h-[420px] rounded-2xl overflow-hidden !bg-[#1E1916]">
+      {/* Top Floating Skeuomorphic HUD */}
       <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        <div className="pointer-events-auto glass-pill flex items-center gap-2.5 rounded-xl px-3.5 py-1.5 text-xs">
-          <span className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse shadow-[0_0_8px_#22d3ee]" />
-          <span className="font-semibold text-slate-100 tracking-wide">Spatial Digital Twin</span>
-          <span className="text-slate-600">|</span>
-          <span className="font-mono text-cyan-300 tabular-nums">{telemetry?.rpm ?? 1450} RPM</span>
+        <div className="pointer-events-auto skeuo-btn-secondary flex items-center gap-2.5 rounded-xl px-3.5 py-1.5 text-xs">
+          <span className="h-2.5 w-2.5 rounded-full bg-[#4E6E52]" />
+          <span className="font-semibold text-[#33271F] tracking-wide">3D Spatial Twin</span>
+          <span className="text-[#D8C9B4]">|</span>
+          <span className="font-semibold text-[#50382C] tabular-nums">{telemetry?.rpm ?? 0} RPM</span>
         </div>
 
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => setXrayMode((v) => !v)}
-            className={`glass-pill rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              xrayMode ? '!border-cyan-400/70 !bg-cyan-500/20 text-cyan-200' : 'text-slate-300 hover:text-white'
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              xrayMode ? 'skeuo-btn-primary' : 'skeuo-btn-secondary'
             }`}
           >
             {xrayMode ? 'X-Ray: ON' : 'X-Ray Cutaway'}
           </button>
           <button
             onClick={() => setExploded((v) => !v)}
-            className={`glass-pill rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              exploded ? '!border-violet-400/70 !bg-violet-500/20 text-violet-200' : 'text-slate-300 hover:text-white'
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              exploded ? 'skeuo-btn-primary' : 'skeuo-btn-secondary'
             }`}
           >
             {exploded ? 'Exploded: ON' : 'Explode View'}
           </button>
           <button
             onClick={() => setHoloShell((v) => !v)}
-            className={`glass-pill rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              holoShell ? '!border-indigo-400/70 !bg-indigo-500/20 text-indigo-200' : 'text-slate-300 hover:text-white'
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              holoShell ? 'skeuo-btn-primary' : 'skeuo-btn-secondary'
             }`}
           >
-            {holoShell ? 'Holo Grid: ON' : 'Holo Grid'}
+            {holoShell ? 'Flux Grid: ON' : 'Flux Grid'}
           </button>
           <button
             onClick={() => setAutoRotate((v) => !v)}
-            className={`glass-pill rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              autoRotate ? '!border-emerald-400/70 !bg-emerald-500/20 text-emerald-200' : 'text-slate-300 hover:text-white'
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              autoRotate ? 'skeuo-btn-primary' : 'skeuo-btn-secondary'
             }`}
           >
             {autoRotate ? 'Orbit: Auto' : 'Auto Orbit'}
@@ -446,15 +446,15 @@ export default function MotorTwin3D({ telemetry, onSelectComponent, designConfig
       </div>
 
       {/* Camera Preset Switcher */}
-      <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-xl p-1 glass-pill">
+      <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-xl p-1 bg-[#FFF9EE]/95 border border-[#D8C9B4] shadow-md">
         {Object.entries(CAMERA_PRESETS).map(([key, cfg]) => (
           <button
             key={key}
             onClick={() => setCamPreset(key)}
-            className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+            className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
               camPreset === key
-                ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-[#50382C] text-[#FFF9EE]'
+                : 'text-[#50382C] hover:bg-[#EFE6D5]'
             }`}
           >
             {cfg.label}
@@ -463,12 +463,12 @@ export default function MotorTwin3D({ telemetry, onSelectComponent, designConfig
       </div>
 
       <Canvas dpr={[1, 1.5]} shadows camera={{ position: [3.9, 2.3, 4.4], fov: 40 }}>
-        <color attach="background" args={['#020617']} />
-        <fog attach="fog" args={['#020617', 8.5, 20]} />
-        <ambientLight intensity={0.45} />
-        <directionalLight position={[6, 9, 5]} intensity={1.5} castShadow color="#f8fafc" />
-        <pointLight position={[-4, 3, -3]} intensity={0.95} color="#06b6d4" />
-        <pointLight position={[4, 2, -4]} intensity={0.65} color="#8b5cf6" />
+        <color attach="background" args={['#1E1916']} />
+        <fog attach="fog" args={['#1E1916', 9, 21]} />
+        <ambientLight intensity={0.55} />
+        <directionalLight position={[6, 9, 5]} intensity={1.55} castShadow color="#FFF9EE" />
+        <pointLight position={[-4, 3, -3]} intensity={0.85} color="#C49A52" />
+        <pointLight position={[4, 2, -4]} intensity={0.55} color="#899477" />
 
         <CameraRig preset={camPreset} controlsRef={controlsRef} />
 
@@ -524,11 +524,11 @@ export default function MotorTwin3D({ telemetry, onSelectComponent, designConfig
       </Canvas>
 
       {/* Bottom Left ISO 10816 Shader Legend */}
-      <div className="pointer-events-none absolute bottom-3 left-3 hidden sm:flex flex-wrap gap-3 rounded-xl px-3.5 py-1.5 text-[11px] glass-pill">
-        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />Zone A/B</span>
-        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-yellow-400 shadow-[0_0_8px_#eab308]" />Advisory</span>
-        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-orange-400 shadow-[0_0_8px_#f97316]" />Zone C</span>
-        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]" />Zone D</span>
+      <div className="pointer-events-none absolute bottom-3 left-3 hidden 2xl:flex flex-wrap gap-2.5 rounded-xl px-3 py-1.5 text-[10px] bg-[#FFF9EE]/95 border border-[#D8C9B4] text-[#33271F] shadow-md">
+        <span className="flex items-center gap-1 font-medium"><span className="h-2 w-2 rounded-full bg-[#4E6E52]" />Zone A/B</span>
+        <span className="flex items-center gap-1 font-medium"><span className="h-2 w-2 rounded-full bg-[#B8862D]" />Advisory</span>
+        <span className="flex items-center gap-1 font-medium"><span className="h-2 w-2 rounded-full bg-[#C47032]" />Zone C</span>
+        <span className="flex items-center gap-1 font-medium"><span className="h-2 w-2 rounded-full bg-[#A64B3B]" />Zone D</span>
       </div>
     </div>
   );

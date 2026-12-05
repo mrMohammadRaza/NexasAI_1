@@ -12,29 +12,38 @@ const { Server } = require('socket.io');
 const { getDb, saveDb } = require('./store');
 const { generateTelemetryTick, runWhatIfSimulation, classifyISO10816 } = require('./simulation');
 const models = require('./models');
+const { createMqttMessageProcessor } = require('./mqttHandler');
 const {
   ROLES,
   sanitizeInput,
   issueTokens,
   verifyAccessToken,
-  verifyRefreshToken,
-  revokeToken,
+  rotateRefreshToken,
+  revokeSession,
   requireAuth,
   requireRole,
+  sanitizeUser,
   recordAudit
 } = require('./middleware/security');
 
 const app = express();
 const server = http.createServer(app);
-const ALLOWED_ORIGIN = process.env.FRONTEND_ORIGIN || '*';
-const ENFORCE_AUTH = process.env.ENFORCE_AUTH === 'true';
+const ALLOWED_ORIGINS = (process.env.FRONTEND_ORIGINS || process.env.FRONTEND_ORIGIN || 'http://localhost:5173,http://localhost:80,http://localhost')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+const corsOriginValidator = (origin, callback) => {
+  if (!origin || ALLOWED_ORIGINS.includes(origin)) return callback(null, true);
+  return callback(new Error('CORS policy: Origin not allowed'));
+};
 
 const io = new Server(server, {
-  cors: { origin: ALLOWED_ORIGIN, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }
+  cors: { origin: corsOriginValidator, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }
 });
 
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(cors({ origin: ALLOWED_ORIGIN }));
+app.use(cors({ origin: corsOriginValidator, credentials: true }));
 app.use(express.json({ limit: '2mb' }));
 app.use(sanitizeInput);
 
@@ -60,29 +69,7 @@ if (process.env.MONGODB_URI) {
     });
 }
 
-// RBAC guard: always enforces role when a token is provided, and enforces auth strictly when ENFORCE_AUTH=true
-function protectRoute(...allowedRoles) {
-  return (req, res, next) => {
-    const auth = req.headers.authorization || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
-    if (!token) {
-      if (ENFORCE_AUTH) return res.status(401).json({ error: 'Authentication required' });
-      return next();
-    }
-    try {
-      const decoded = verifyAccessToken(token);
-      if (!decoded) return res.status(401).json({ error: 'Token revoked or invalid' });
-      req.user = decoded;
-      req.token = token;
-      if (allowedRoles.length && decoded.role !== 'Super Admin' && !allowedRoles.includes(decoded.role)) {
-        return res.status(403).json({ error: `Forbidden: requires role [${allowedRoles.join(', ')}]` });
-      }
-      next();
-    } catch {
-      res.status(401).json({ error: 'Invalid or expired token' });
-    }
-  };
-}
+// All private API routes enforce JWT authentication via requireAuth + requireRole(...)
 
 // Latest telemetry cache & device heartbeat tracking
 const latestTelemetry = {};
@@ -146,6 +133,9 @@ function getLiveDeviceState(machine) {
       faultType: 'Waiting for physical ESP32 MQTT telemetry'
     };
   }
+  if (device.status === 'OFFLINE') {
+    return { ...last, status: 'DEVICE_OFFLINE', dataQuality: 'OFFLINE', lastSeenAt: device.lastSeenAt };
+  }
   const ageMs = Date.now() - new Date(device.lastSeenAt).getTime();
   if (ageMs > 30000) {
     return { ...last, status: 'DEVICE_OFFLINE', dataQuality: 'OFFLINE', lastSeenAt: device.lastSeenAt };
@@ -157,6 +147,17 @@ function getLiveDeviceState(machine) {
 }
 
 // ─── MQTT Bridge (Strict Device Validation & Heartbeat) ──────────────────────
+const processMqttMessage = createMqttMessageProcessor({
+  getDb,
+  saveDb,
+  latestTelemetry,
+  appendTelemetryHistory,
+  classifyISO10816,
+  io
+});
+app.locals.processMqttMessage = processMqttMessage;
+app.locals.getLiveDeviceState = getLiveDeviceState;
+
 let mqttClient = null;
 let mqttConnected = false;
 
@@ -164,6 +165,8 @@ function connectMqtt(brokerUrl) {
   try {
     if (mqttClient) mqttClient.end(true);
     mqttClient = mqtt.connect(brokerUrl, {
+      username: process.env.MQTT_USERNAME || undefined,
+      password: process.env.MQTT_PASSWORD || undefined,
       reconnectPeriod: 10000,
       connectTimeout: 3000,
       will: { topic: 'nexustwin/backend/status', payload: 'OFFLINE', qos: 1, retain: true }
@@ -174,67 +177,14 @@ function connectMqtt(brokerUrl) {
       mqttClient.subscribe('nexustwin/devices/+/telemetry', { qos: 1 });
       mqttClient.subscribe('nexustwin/devices/+/status', { qos: 1 });
       mqttClient.subscribe('nexustwin/devices/+/events', { qos: 1 });
-      mqttClient.subscribe('nexustwin/+/telemetry', { qos: 1 });
     });
     mqttClient.on('error', () => { mqttConnected = false; });
     mqttClient.on('close', () => { mqttConnected = false; });
 
     mqttClient.on('message', (topic, payload) => {
-      try {
-        const raw = payload.toString();
-        const db = getDb();
-        if (topic.endsWith('/status')) {
-          const parts = topic.split('/');
-          const devId = parts[2];
-          const dev = (db.devices || []).find((d) => d.deviceId === devId);
-          if (dev) {
-            dev.status = raw === 'OFFLINE' ? 'OFFLINE' : 'ONLINE';
-            dev.lastSeenAt = new Date().toISOString();
-            saveDb();
-          }
-          return;
-        }
-
-        const data = JSON.parse(raw);
-        if (!data.deviceId) return;
-        const dev = (db.devices || []).find((d) => d.deviceId === data.deviceId);
-        if (!dev) {
-          console.warn(`[MQTT] Rejected telemetry from unregistered device: ${data.deviceId}`);
-          return;
-        }
-        dev.status = 'ONLINE';
-        dev.lastSeenAt = new Date().toISOString();
-        dev.connectionQuality = 100;
-
-        const machine = db.machines.find((m) => m.deviceId === data.deviceId || m.id === data.machineId);
-        if (machine && machine.mode === 'LIVE') {
-          const sensors = data.sensors || data;
-          const vib = Number(sensors.vibration ?? sensors.vibrationRms ?? 0);
-          const iso = classifyISO10816(vib);
-          const packet = {
-            machineId: machine.id,
-            deviceId: data.deviceId,
-            timestamp: data.timestamp || new Date().toISOString(),
-            mode: 'LIVE',
-            dataQuality: 'OK',
-            rpm: Number(sensors.rpm ?? 0),
-            vibrationRms: vib,
-            kurtosis: Number(sensors.kurtosis ?? 3.0),
-            crestFactor: Number(sensors.crestFactor ?? 2.0),
-            temperature: Number(sensors.temperature ?? 0),
-            current: Number(sensors.current ?? 0),
-            sensorHealth: data.health || {},
-            isoZone: iso.zone,
-            isoLabel: iso.label,
-            status: iso.severity,
-            color: iso.color
-          };
-          latestTelemetry[machine.id] = packet;
-          appendTelemetryHistory(machine.id, packet);
-          io.emit('telemetry', packet);
-        }
-      } catch (err) {
-        console.error('[MQTT] Payload validation error:', err.message);
+      const result = processMqttMessage(topic, payload);
+      if (!result.ok) {
+        console.warn(`[MQTT] Rejected message on ${topic}: ${result.reason}`);
       }
     });
   } catch {
@@ -248,7 +198,7 @@ if (!process.env.VERCEL) {
 
 // ─── Auth Routes (Register, Login, Refresh, Logout, Me) ──────────────────────
 app.post('/api/auth/register', (req, res) => {
-  const { name, email, password, role } = req.body || {};
+  const { name, email, password } = req.body || {};
   if (!name || !email || !password || String(password).length < 6) {
     return res.status(400).json({ error: 'Name, valid email, and password (min 6 chars) are required' });
   }
@@ -256,18 +206,18 @@ app.post('/api/auth/register', (req, res) => {
   if (db.users.some((u) => u.email.toLowerCase() === String(email).toLowerCase())) {
     return res.status(409).json({ error: 'User with this email already exists' });
   }
-  const safeRole = ROLES.includes(role) && role !== 'Super Admin' ? role : 'Viewer';
+  // Public registration strictly assigns Viewer role only (no privilege escalation)
   const user = {
     id: `usr-${Date.now().toString().slice(-5)}`,
     name: String(name).trim(),
     email: String(email).toLowerCase().trim(),
     passwordHash: bcrypt.hashSync(String(password), 10),
-    role: safeRole
+    role: 'Viewer'
   };
   db.users.push(user);
-  recordAudit(db, saveDb, user, 'USER_REGISTER', user.email, `Role: ${safeRole}`);
+  recordAudit(db, saveDb, user, 'USER_REGISTER', user.email, 'Role: Viewer');
   const tokens = issueTokens(user);
-  res.status(201).json({ ...tokens, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+  res.status(201).json({ ...tokens, user: sanitizeUser(user) });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -280,34 +230,51 @@ app.post('/api/auth/login', (req, res) => {
   }
   const tokens = issueTokens(user);
   recordAudit(db, saveDb, user, 'USER_LOGIN', user.email);
-  res.json({ ...tokens, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
+  res.json({ ...tokens, user: sanitizeUser(user) });
 });
 
 app.post('/api/auth/refresh', (req, res) => {
   const { refreshToken } = req.body || {};
   if (!refreshToken) return res.status(400).json({ error: 'refreshToken required' });
   try {
-    const decoded = verifyRefreshToken(refreshToken);
-    if (!decoded) return res.status(401).json({ error: 'Invalid refresh token' });
     const db = getDb();
-    const user = db.users.find((u) => u.id === decoded.id);
-    if (!user) return res.status(401).json({ error: 'User not found' });
-    const tokens = issueTokens(user);
-    res.json(tokens);
+    const rotated = rotateRefreshToken(refreshToken, (id) => db.users.find((u) => u.id === id));
+    if (!rotated) return res.status(401).json({ error: 'Invalid, expired, or rotated refresh token' });
+    res.json({ token: rotated.token, refreshToken: rotated.refreshToken, user: sanitizeUser(rotated.user) });
   } catch {
     res.status(401).json({ error: 'Expired or invalid refresh token' });
   }
 });
 
 app.post('/api/auth/logout', requireAuth, (req, res) => {
-  revokeToken(req.token);
-  if (req.body?.refreshToken) revokeToken(req.body.refreshToken);
+  revokeSession(req.token, req.body?.refreshToken, req.user.id);
   recordAudit(getDb(), saveDb, req.user, 'USER_LOGOUT', req.user.email);
   res.json({ success: true });
 });
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ user: req.user });
+  const db = getDb();
+  const user = db.users.find((u) => u.id === req.user.id);
+  res.json({ user: user ? sanitizeUser(user) : req.user });
+});
+
+// ─── Admin User & Role Management ─────────────────────────────────────────────
+app.get('/api/users', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
+  res.json(getDb().users.map(sanitizeUser));
+});
+
+app.patch('/api/users/:id/role', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
+  const { role } = req.body || {};
+  if (!ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role' });
+  if (role === 'Super Admin' && req.user.role !== 'Super Admin') {
+    return res.status(403).json({ error: 'Only Super Admin can assign Super Admin role' });
+  }
+  const db = getDb();
+  const target = db.users.find((u) => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  target.role = role;
+  recordAudit(db, saveDb, req.user, 'USER_ROLE_CHANGE', target.email, `New role: ${role}`);
+  res.json(sanitizeUser(target));
 });
 
 app.get('/api/health', (req, res) => {
@@ -316,7 +283,7 @@ app.get('/api/health', (req, res) => {
     service: 'NexusTwin AI Backend',
     dbMode,
     mqttConnected,
-    enforceAuth: ENFORCE_AUTH,
+    authRequired: true,
     aiServiceUrl: process.env.AI_SERVICE_URL || 'http://localhost:8000',
     machinesCount: getDb().machines.length,
     uptimeSeconds: Math.round(process.uptime()),
@@ -324,16 +291,16 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-app.get('/api/audit-logs', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.get('/api/audit-logs', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   res.json(getDb().auditLogs || []);
 });
 
 // ─── Device Registry Routes ───────────────────────────────────────────────────
-app.get('/api/devices', (req, res) => {
+app.get('/api/devices', requireAuth, (req, res) => {
   res.json(getDb().devices || []);
 });
 
-app.post('/api/devices', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/devices', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const { deviceId, machineId } = req.body || {};
   if (!deviceId) return res.status(400).json({ error: 'deviceId is required' });
   const db = getDb();
@@ -354,7 +321,7 @@ app.post('/api/devices', protectRoute('Admin', 'Super Admin', 'Reliability Engin
 });
 
 // ─── Machine Fleet CRUD ───────────────────────────────────────────────────────
-app.get('/api/machines', (req, res) => {
+app.get('/api/machines', requireAuth, (req, res) => {
   const db = getDb();
   const enriched = db.machines.map((m) => {
     const tick =
@@ -371,7 +338,7 @@ app.get('/api/machines', (req, res) => {
   res.json(enriched);
 });
 
-app.post('/api/machines', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/machines', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const { name, type, location, ratedRpm, ratedCurrent, deviceId } = req.body;
   if (!name) return res.status(400).json({ error: 'Machine name is required' });
@@ -397,7 +364,7 @@ app.post('/api/machines', protectRoute('Admin', 'Super Admin', 'Reliability Engi
   res.status(201).json(newMachine);
 });
 
-app.patch('/api/machines/:id', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.patch('/api/machines/:id', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -407,7 +374,7 @@ app.patch('/api/machines/:id', protectRoute('Admin', 'Super Admin', 'Reliability
   res.json(machine);
 });
 
-app.delete('/api/machines/:id', protectRoute('Admin', 'Super Admin'), (req, res) => {
+app.delete('/api/machines/:id', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
   const db = getDb();
   const idx = db.machines.findIndex((m) => m.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Machine not found' });
@@ -417,7 +384,7 @@ app.delete('/api/machines/:id', protectRoute('Admin', 'Super Admin'), (req, res)
 });
 
 // ─── Mode Switch, Fault Injection & Fail-Safe Latched Safeguard ───────────────
-app.post('/api/machines/:id/mode', protectRoute('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+app.post('/api/machines/:id/mode', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -427,7 +394,7 @@ app.post('/api/machines/:id/mode', protectRoute('Admin', 'Super Admin', 'Reliabi
   res.json(machine);
 });
 
-app.post('/api/machines/:id/fault', protectRoute('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+app.post('/api/machines/:id/fault', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -455,7 +422,7 @@ app.post('/api/machines/:id/fault', protectRoute('Admin', 'Super Admin', 'Reliab
   res.json(machine);
 });
 
-app.post('/api/machines/:id/safeguard', protectRoute('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+app.post('/api/machines/:id/safeguard', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -484,7 +451,7 @@ app.post('/api/machines/:id/safeguard', protectRoute('Admin', 'Super Admin', 'Re
   res.json({ success: true, machine });
 });
 
-app.post('/api/machines/:id/reset', protectRoute('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
+app.post('/api/machines/:id/reset', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -503,7 +470,7 @@ app.post('/api/machines/:id/reset', protectRoute('Admin', 'Super Admin', 'Reliab
 });
 
 // ─── Historical Telemetry Query API ───────────────────────────────────────────
-app.get('/api/telemetry/history', async (req, res) => {
+app.get('/api/telemetry/history', requireAuth, async (req, res) => {
   const { machineId = 'MTR-001', range = '1h', from, to } = req.query;
   const now = Date.now();
   const rangeMs = { '1h': 3600000, '24h': 86400000, '7d': 7 * 86400000, '30d': 30 * 86400000 }[range] || 3600000;
@@ -548,7 +515,7 @@ async function callAiService(endpoint, payload) {
 }
 
 // ─── AI Diagnostics, What-If Simulation & Grounded RAG Copilot ────────────────
-app.post('/api/ai/what-if', async (req, res) => {
+app.post('/api/ai/what-if', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), async (req, res) => {
   const params = req.body || {};
   const localResult = runWhatIfSimulation(params);
   const remote = await callAiService('/what-if', {
@@ -568,7 +535,7 @@ app.post('/api/ai/what-if', async (req, res) => {
   res.json({ ...localResult, source: 'local-surrogate' });
 });
 
-app.post('/api/ai/copilot', async (req, res) => {
+app.post('/api/ai/copilot', requireAuth, async (req, res) => {
   const { machineId, question } = req.body || {};
   const db = getDb();
   const machine = db.machines.find((m) => m.id === machineId) || db.machines[0];
@@ -637,9 +604,9 @@ app.post('/api/ai/copilot', async (req, res) => {
 });
 
 // ─── Alerts, Maintenance, Reports & Settings ──────────────────────────────────
-app.get('/api/alerts', (req, res) => res.json(getDb().alerts));
+app.get('/api/alerts', requireAuth, (req, res) => res.json(getDb().alerts));
 
-app.post('/api/alerts/:id/ack', protectRoute('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+app.post('/api/alerts/:id/ack', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
   const db = getDb();
   const alert = db.alerts.find((a) => a.id === req.params.id);
   if (!alert) return res.status(404).json({ error: 'Alert not found' });
@@ -649,9 +616,9 @@ app.post('/api/alerts/:id/ack', protectRoute('Admin', 'Super Admin', 'Reliabilit
   res.json(alert);
 });
 
-app.get('/api/maintenance', (req, res) => res.json(getDb().maintenance));
+app.get('/api/maintenance', requireAuth, (req, res) => res.json(getDb().maintenance));
 
-app.post('/api/maintenance', protectRoute('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
+app.post('/api/maintenance', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
   const db = getDb();
   const item = {
     id: `MNT-${Date.now().toString().slice(-4)}`,
@@ -668,7 +635,7 @@ app.post('/api/maintenance', protectRoute('Admin', 'Super Admin', 'Reliability E
   res.status(201).json(item);
 });
 
-app.patch('/api/maintenance/:id', protectRoute('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
+app.patch('/api/maintenance/:id', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
   const db = getDb();
   const item = db.maintenance.find((m) => m.id === req.params.id);
   if (!item) return res.status(404).json({ error: 'Work order not found' });
@@ -677,7 +644,7 @@ app.patch('/api/maintenance/:id', protectRoute('Admin', 'Super Admin', 'Reliabil
   res.json(item);
 });
 
-app.get('/api/reports/summary', (req, res) => {
+app.get('/api/reports/summary', requireAuth, (req, res) => {
   const db = getDb();
   const totalMachines = db.machines.length;
   const healthyCount = db.machines.filter((m) => m.status === 'HEALTHY').length;
@@ -693,7 +660,7 @@ app.get('/api/reports/summary', (req, res) => {
   });
 });
 
-app.get('/api/reports/export', (req, res) => {
+app.get('/api/reports/export', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const rows = ['MachineID,Name,Location,Mode,Status,HealthScore,RUL_Hours,RPM,Vibration_mm_s,Kurtosis,Temp_C,Current_A'];
   db.machines.forEach((m) => {
@@ -705,9 +672,9 @@ app.get('/api/reports/export', (req, res) => {
   res.send(rows.join('\n'));
 });
 
-app.get('/api/settings', (req, res) => res.json({ ...getDb().settings, mqttConnected, dbMode }));
+app.get('/api/settings', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => res.json({ ...getDb().settings, mqttConnected, dbMode }));
 
-app.put('/api/settings', protectRoute('Admin', 'Super Admin'), (req, res) => {
+app.put('/api/settings', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
   const db = getDb();
   db.settings = { ...db.settings, ...req.body };
   recordAudit(db, saveDb, req.user, 'SETTINGS_UPDATE', 'system');
@@ -716,11 +683,11 @@ app.put('/api/settings', protectRoute('Admin', 'Super Admin'), (req, res) => {
 });
 
 // ─── Design Studio & Digital Twin Registration Routes ─────────────────────────
-app.get('/api/designs', (req, res) => {
+app.get('/api/designs', requireAuth, (req, res) => {
   res.json(getDb().designs || []);
 });
 
-app.post('/api/designs', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/designs', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   if (!db.designs) db.designs = [];
   const body = req.body || {};
@@ -747,7 +714,7 @@ app.post('/api/designs', protectRoute('Admin', 'Super Admin', 'Reliability Engin
   res.status(201).json(design);
 });
 
-app.put('/api/designs/:id', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.put('/api/designs/:id', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const design = (db.designs || []).find((d) => d.id === req.params.id);
   if (!design) return res.status(404).json({ error: 'Design not found' });
@@ -759,7 +726,7 @@ app.put('/api/designs/:id', protectRoute('Admin', 'Super Admin', 'Reliability En
   res.json(design);
 });
 
-app.post('/api/designs/:id/duplicate', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/designs/:id/duplicate', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const src = (db.designs || []).find((d) => d.id === req.params.id);
   if (!src) return res.status(404).json({ error: 'Design not found' });
@@ -776,7 +743,7 @@ app.post('/api/designs/:id/duplicate', protectRoute('Admin', 'Super Admin', 'Rel
   res.status(201).json(copy);
 });
 
-app.delete('/api/designs/:id', protectRoute('Admin', 'Super Admin'), (req, res) => {
+app.delete('/api/designs/:id', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
   const db = getDb();
   const idx = (db.designs || []).findIndex((d) => d.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Design not found' });
@@ -785,7 +752,7 @@ app.delete('/api/designs/:id', protectRoute('Admin', 'Super Admin'), (req, res) 
   res.json({ deleted: removed.id });
 });
 
-app.post('/api/designs/:id/register-twin', protectRoute('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/designs/:id/register-twin', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const design = (db.designs || []).find((d) => d.id === req.params.id);
   if (!design) return res.status(404).json({ error: 'Design not found' });
@@ -864,16 +831,15 @@ if (!process.env.VERCEL) {
 io.use((socket, next) => {
   const token = socket.handshake?.auth?.token;
   if (!token) {
-    if (ENFORCE_AUTH) return next(new Error('Socket authentication required'));
-    return next();
+    return next(new Error('Socket authentication required'));
   }
   try {
     const decoded = verifyAccessToken(token);
-    if (!decoded) return next(new Error('Invalid socket token'));
+    if (!decoded) return next(new Error('Invalid or revoked socket token'));
     socket.user = decoded;
     next();
   } catch {
-    next(new Error('Invalid socket token'));
+    next(new Error('Invalid or expired socket token'));
   }
 });
 
@@ -889,7 +855,7 @@ app.use((err, req, res, _next) => {
 
 if (!process.env.VERCEL) {
   server.listen(PORT, () => {
-    console.log(`[NexusTwin Backend] Running on http://localhost:${PORT} (Socket.IO + REST + MQTT | DB: ${dbMode} | EnforceAuth: ${ENFORCE_AUTH})`);
+    console.log(`[NexusTwin Backend] Running on http://localhost:${PORT} (Socket.IO + REST + MQTT | DB: ${dbMode} | StrictAuth: true)`);
   });
 }
 
