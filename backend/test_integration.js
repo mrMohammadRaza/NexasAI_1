@@ -93,7 +93,7 @@ async function run() {
     headers: adminHeaders,
     body: JSON.stringify({ mode: 'LIVE' })
   });
-  const liveList = await jsonReq('/machines');
+  const liveList = await jsonReq('/machines', { headers: adminHeaders });
   const liveMachine = liveList.data.find((m) => m.id === testId);
   assert.equal(liveMachine.latest.status, 'WAITING_FOR_DEVICE');
   assert.equal(liveMachine.latest.rpm, null);
