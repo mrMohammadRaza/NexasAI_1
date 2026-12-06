@@ -315,7 +315,10 @@ app.post('/api/auth/turnstile-verify', async (req, res) => {
   res.json({ success: true, hostname: result.hostname || null });
 });
 
-app.post('/api/auth/supabase-session', requireAuth, async (req, res) => {
+app.post('/api/auth/supabase-session', (req, res, next) => {
+  if (!isSupabaseConfigured()) return res.status(503).json({ error: 'Supabase authentication is not configured on the backend. Set SUPABASE_URL and SUPABASE_ANON_KEY in the backend deployment.' });
+  next();
+}, requireAuth, async (req, res) => {
   const { eventType = 'LOGIN_SUCCESS', turnstileToken } = req.body || {};
   const remoteip = req.headers['cf-connecting-ip'] || req.ip;
   let turnstileVerified = false;
