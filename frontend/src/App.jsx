@@ -264,6 +264,10 @@ export default function App() {
   };
 
   const unackCount = alerts.filter((a) => !a.acknowledged).length;
+  const role = authUser?.role || 'Viewer';
+  const canManageAssets = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
+  const canExportReports = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
+  const canReadSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
 
   const activeNavMeta = (() => {
     for (const g of NAV_GROUPS) {
@@ -309,7 +313,10 @@ export default function App() {
       </div>
 
       <nav className="flex-1 overflow-y-auto space-y-4 pr-1">
-        {NAV_GROUPS.map((grp) => (
+        {NAV_GROUPS.map((grp) => {
+          const visibleItems = grp.items.filter((item) => item.id !== 'settings' || canReadSettings);
+          if (!visibleItems.length) return null;
+          return (
           <div key={grp.group}>
             {!collapsed && (
               <div className="px-2.5 mb-1.5 text-[10px] font-bold tracking-widest text-[#C49A52]/85 uppercase">
@@ -348,7 +355,8 @@ export default function App() {
               })}
             </div>
           </div>
-        ))}
+          );
+        })}
       </nav>
 
       {/* Bottom User & System Panel */}
@@ -656,10 +664,22 @@ export default function App() {
 
                 <button
                   onClick={async () => {
-                    await api.logout();
-                    setAuthUser(null);
-                    setAuthMode('login');
-                    setLoginError('');
+                    try {
+                      await api.logout();
+                    } catch (err) {
+                      setLoginError(err.message || 'Sign-out encountered a network error.');
+                    } finally {
+                      setAuthUser(null);
+                      setAuthMode('login');
+                      setLoginError('');
+                      setTurnstileToken('');
+                      setMachines([]);
+                      setAlerts([]);
+                      setMaintenance([]);
+                      setReportSummary(null);
+                      setSettings(null);
+                      setDesigns([]);
+                    }
                   }}
                   className="skeuo-btn-secondary flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
                   title="Sign Out"
@@ -1006,6 +1026,7 @@ export default function App() {
                 {/* 5. ASSET EXPLORER / FLEET */}
                 {activeTab === 'fleet' && (
                   <div className="space-y-6">
+                    {canManageAssets && (
                     <GlassCard className="p-5">
                       <h3 className="font-display mb-3 text-base font-bold text-[#33271F]">Register New Industrial Asset</h3>
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
@@ -1026,6 +1047,7 @@ export default function App() {
                         </button>
                       </div>
                     </GlassCard>
+                    )}
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                       {machines
@@ -1038,6 +1060,7 @@ export default function App() {
                                 <h4 className="font-display font-bold text-[#33271F] mt-0.5">{m.name}</h4>
                                 <p className="text-xs text-[#897D70]">{m.type} • {m.location}</p>
                               </div>
+                              {canManageAssets && (
                               <button
                                 onClick={async () => {
                                   await api.deleteMachine(m.id);
@@ -1048,6 +1071,7 @@ export default function App() {
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
+                              )}
                             </div>
                             <div className="flex items-center justify-between pt-2 border-t border-[#E8DECE] text-xs">
                               <span className={`rounded-full border px-2.5 py-0.5 font-bold ${statusBadgeClass(m.status)}`}>{m.status}</span>
@@ -1243,23 +1267,29 @@ export default function App() {
                   <div className="space-y-6">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <h3 className="font-display text-lg font-bold text-[#33271F]">Plant Reliability &amp; Audit Summary</h3>
-                      <button
-                        onClick={async () => {
-                          const token = localStorage.getItem('nexustwin_token');
-                          const res = await fetch('/api/reports/export', { headers: { Authorization: `Bearer ${token}` } });
-                          const csv = await res.text();
-                          const blob = new Blob([csv], { type: 'text/csv' });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = 'nexustwin_audit_report.csv';
-                          a.click();
-                          URL.revokeObjectURL(url);
-                        }}
-                        className="skeuo-btn-primary flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold"
-                      >
-                        <Download className="h-4 w-4" /> Export CSV Audit Report
-                      </button>
+                      {canExportReports && (
+                        <button
+                          onClick={async () => {
+                            const token = localStorage.getItem('nexustwin_token');
+                            const res = await fetch('/api/reports/export', { headers: { Authorization: `Bearer ${token}` } });
+                            if (!res.ok) {
+                              const body = await res.json().catch(() => ({}));
+                              setLoginError(body.error || `Report export failed (HTTP ${res.status}).`);
+                              return;
+                            }
+                            const blob = await res.blob();
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = 'nexustwin_audit_report.csv';
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="skeuo-btn-primary flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold"
+                        >
+                          <Download className="h-4 w-4" /> Export CSV Audit Report
+                        </button>
+                      )}
                     </div>
                     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                       <KpiCard icon={Factory} label="Monitored Assets" value={reportSummary.totalMachines} />
@@ -1271,7 +1301,11 @@ export default function App() {
                 )}
 
                 {/* 10. SETTINGS */}
-                {activeTab === 'settings' && settings && (
+                {activeTab === 'settings' && (!canReadSettings ? (
+                  <GlassCard className="max-w-2xl p-6"><p className="text-sm">You do not have permission to view system settings.</p></GlassCard>
+                ) : !settings ? (
+                  <GlassCard className="max-w-2xl p-6"><p className="text-sm">Settings could not be loaded. Please refresh or contact an administrator.</p></GlassCard>
+                ) : (
                   <GlassCard className="max-w-2xl p-6 space-y-4">
                     <h3 className="font-display text-base font-bold text-[#33271F]">Edge MQTT, Database &amp; Sensor Calibration</h3>
                     <div className="space-y-3 text-sm">
@@ -1300,7 +1334,7 @@ export default function App() {
                       </button>
                     </div>
                   </GlassCard>
-                )}
+                ))}
               </motion.div>
             </AnimatePresence>
 
