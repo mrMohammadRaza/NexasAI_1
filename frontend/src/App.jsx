@@ -99,14 +99,15 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [designs, setDesigns] = useState([]);
 
-  const loadInitialData = async () => {
+  const loadInitialData = async (role) => {
+    const canReadSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
     try {
       const [mList, aList, mntList, rep, setData, dsnList] = await Promise.all([
         api.getMachines(),
         api.getAlerts(),
         api.getMaintenance(),
         api.getReportSummary(),
-        api.getSettings().catch(() => null),
+        canReadSettings ? api.getSettings().catch(() => null) : Promise.resolve(null),
         api.getDesigns().catch(() => [])
       ]);
       setMachines(mList);
@@ -132,8 +133,10 @@ export default function App() {
         .then((r) => {
           setAuthUser(r.user);
           connectSocket(localStorage.getItem('nexustwin_token'));
-          loadInitialData();
-          api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+          loadInitialData(r.user?.role);
+          if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(r.user?.role)) {
+            api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+          }
         })
         .catch(() => {
           localStorage.removeItem('nexustwin_token');
@@ -437,8 +440,10 @@ export default function App() {
                   ? await api.login(loginForm.email, loginForm.password)
                   : await api.register(loginForm.name, loginForm.email, loginForm.password);
                 setAuthUser(res.user);
-                loadInitialData();
-                api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+                loadInitialData(res.user?.role);
+                if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(res.user?.role)) {
+                  api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+                }
               } catch (err) {
                 setLoginError(err.message);
               }
@@ -600,6 +605,8 @@ export default function App() {
                   onClick={async () => {
                     await api.logout();
                     setAuthUser(null);
+                    setAuthMode('login');
+                    setLoginError('');
                   }}
                   className="skeuo-btn-secondary flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
                   title="Sign Out"
