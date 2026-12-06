@@ -212,7 +212,30 @@ if (!process.env.VERCEL) {
 }
 
 // ─── Auth Routes (Register, Login, Refresh, Logout, Me) ──────────────────────
-app.post('/api/auth/register', (req, res) => {
+const isServerlessProduction = process.env.VERCEL === '1' || (process.env.NODE_ENV === 'production' && !process.env.VERCEL_DEV);
+function requirePersistentAuth(req, res, next) {
+  if (isServerlessProduction && !isSupabaseConfigured()) {
+    return res.status(503).json({
+      error: 'Authentication is not configured for this deployment. Set SUPABASE_URL and SUPABASE_ANON_KEY on the backend, and VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY on the frontend.'
+    });
+  }
+  if (isServerlessProduction && !req.path.startsWith('/supabase')) {
+    return res.status(503).json({
+      error: 'This serverless deployment requires Supabase authentication. Configure the frontend Supabase URL and public key, then use Supabase login or registration.'
+    });
+  }
+  next();
+}
+app.get('/api/auth/config', (_req, res) => {
+  const backendSupabaseConfigured = isSupabaseConfigured();
+  res.json({
+    provider: isServerlessProduction ? (backendSupabaseConfigured ? 'supabase' : 'unconfigured') : (backendSupabaseConfigured ? 'supabase' : 'legacy'),
+    serverlessProduction: isServerlessProduction,
+    turnstileConfigured: Boolean(process.env.TURNSTILE_SECRET_KEY)
+  });
+});
+
+app.post('/api/auth/register', requirePersistentAuth, (req, res) => {
   const { name, email, password } = req.body || {};
   if (!name || !email || !password || String(password).length < 6) {
     return res.status(400).json({ error: 'Name, valid email, and password (min 6 chars) are required' });
@@ -235,7 +258,7 @@ app.post('/api/auth/register', (req, res) => {
   res.status(201).json({ ...tokens, user: sanitizeUser(user) });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', requirePersistentAuth, (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
   const db = getDb();
@@ -248,7 +271,7 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ ...tokens, user: sanitizeUser(user) });
 });
 
-app.post('/api/auth/refresh', (req, res) => {
+app.post('/api/auth/refresh', requirePersistentAuth, (req, res) => {
   const { refreshToken } = req.body || {};
   if (!refreshToken) return res.status(400).json({ error: 'refreshToken required' });
   try {
