@@ -406,13 +406,9 @@ export default function App() {
 
   if (!authUser) {
     const accessUrl = import.meta.env.VITE_CLOUDFLARE_ACCESS_URL || authConfig.cloudflareAccessUrl || '';
-    const demoAccountsList = authConfig.demoAccounts?.length
-      ? authConfig.demoAccounts
-      : [
-          { name: 'Demo Administrator', email: 'demo.admin@nexustwin.ai', role: 'Admin' },
-          { name: 'Demo Reliability Engineer', email: 'demo.engineer@nexustwin.ai', role: 'Reliability Engineer' },
-          { name: 'Demo Operator', email: 'demo.operator@nexustwin.ai', role: 'Operator' }
-        ];
+    const demoEnabled = Boolean(authConfig.demoLoginEnabled);
+    const demoAccountsList = demoEnabled ? (authConfig.demoAccounts || []) : [];
+    const activeMethod = demoEnabled ? loginMethod : 'cloudflare';
 
     const onAuthenticated = (user) => {
       setAuthUser(user);
@@ -472,26 +468,28 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex gap-1.5 rounded-xl p-1 skeuo-panel-inset text-xs">
-            <button
-              type="button"
-              onClick={() => { setLoginMethod('cloudflare'); setLoginError(''); }}
-              className={`flex-1 rounded-lg py-2 font-semibold transition ${
-                loginMethod === 'cloudflare' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
-              }`}
-            >
-              Option A: Secure Login
-            </button>
-            <button
-              type="button"
-              onClick={() => { setLoginMethod('demo'); setLoginError(''); }}
-              className={`flex-1 rounded-lg py-2 font-semibold transition ${
-                loginMethod === 'demo' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
-              }`}
-            >
-              Option B: Demo Login
-            </button>
-          </div>
+          {demoEnabled && (
+            <div className="flex gap-1.5 rounded-xl p-1 skeuo-panel-inset text-xs">
+              <button
+                type="button"
+                onClick={() => { setLoginMethod('cloudflare'); setLoginError(''); }}
+                className={`flex-1 rounded-lg py-2 font-semibold transition ${
+                  activeMethod === 'cloudflare' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
+                }`}
+              >
+                Option A: Secure Login
+              </button>
+              <button
+                type="button"
+                onClick={() => { setLoginMethod('demo'); setLoginError(''); }}
+                className={`flex-1 rounded-lg py-2 font-semibold transition ${
+                  activeMethod === 'demo' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
+                }`}
+              >
+                Option B: Demo Login
+              </button>
+            </div>
+          )}
 
           {loginError && (
             <div className="rounded-xl bg-[#A64B3B]/15 border border-[#A64B3B]/40 px-3 py-2 text-xs font-medium text-[#A64B3B]">
@@ -499,7 +497,7 @@ export default function App() {
             </div>
           )}
 
-          {loginMethod === 'cloudflare' ? (
+          {activeMethod === 'cloudflare' ? (
             <div className="space-y-4">
               <div className="skeuo-panel-inset rounded-xl p-4 space-y-1.5">
                 <h2 className="font-display text-base font-bold text-[#33271F]">Secure Access Portal</h2>

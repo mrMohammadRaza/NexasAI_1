@@ -291,6 +291,15 @@ function ensureDb() {
     if (!parsed.loginHistory) parsed.loginHistory = [];
     if (Array.isArray(parsed.users)) {
       parsed.users = parsed.users.map((u) => {
+        if (u.isDemo || u.provider === 'demo') {
+          return {
+            provider: 'demo',
+            isDemo: true,
+            isActive: true,
+            lastLoginAt: null,
+            ...u
+          };
+        }
         const { passwordHash, ...rest } = u;
         return {
           provider: 'cloudflare-access',

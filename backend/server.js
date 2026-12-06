@@ -32,6 +32,11 @@ const {
 } = require('./middleware/security');
 const { createCloudflareAccessVerifier } = require('./middleware/cloudflareAccess');
 const { seedDemoAccounts, getDemoDefinitionsFromEnv } = require('./seedDemoAccounts');
+const { demoState, tickDemoTelemetry, recordDemoAudit, ingestDemoWokwiPacket } = require('./demoSandbox');
+
+function isDemoUser(user) {
+  return Boolean(user && (user.isDemo || user.provider === 'demo'));
+}
 const {
   findUserByEmail,
   listUsers,
@@ -86,20 +91,36 @@ const PORT = process.env.PORT || 5000;
 
 // Optional MongoDB connection (explicitly reports json-dev-fallback when disconnected)
 let dbMode = 'json-dev-fallback';
+let demoSeedStatus = { initialized: false, error: null, results: [] };
+
+async function initializeDemoEnvironment() {
+  if (process.env.DEMO_LOGIN_ENABLED !== 'true') {
+    demoSeedStatus = { initialized: true, error: null, results: [] };
+    return;
+  }
+  try {
+    const outcome = await seedDemoAccounts();
+    demoSeedStatus = { initialized: true, error: null, results: outcome.results || [] };
+  } catch (err) {
+    demoSeedStatus = { initialized: false, error: err.message || 'Demo seed failed', results: [] };
+    console.error('[Seed] Demo account initialization failed:', err.message);
+  }
+}
+
 if (process.env.MONGODB_URI) {
   mongoose
     .connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 4000 })
-    .then(() => {
+    .then(async () => {
       dbMode = 'mongodb';
       console.log('[DB] Connected to MongoDB');
-      if (process.env.DEMO_LOGIN_ENABLED === 'true') {
-        seedDemoAccounts().catch(() => {});
-      }
+      await initializeDemoEnvironment();
     })
     .catch((err) => {
       dbMode = 'json-dev-fallback';
       console.warn('[DB] MongoDB unavailable, using explicit json-dev-fallback:', err.message);
     });
+} else if (process.env.NODE_ENV !== 'production' && process.env.DEMO_LOGIN_ENABLED === 'true') {
+  initializeDemoEnvironment();
 }
 
 // All private API routes enforce JWT authentication via requireAuth + requireRole(...)
@@ -255,6 +276,9 @@ app.post('/api/auth/demo-login', demoLoginLimiter, async (req, res) => {
     if (process.env.DEMO_LOGIN_ENABLED !== 'true') {
       return res.status(403).json({ error: 'Demo login is currently disabled.' });
     }
+    if (process.env.NODE_ENV === 'production' && demoSeedStatus.error) {
+      return res.status(503).json({ error: 'Demo environment initialization failed.' });
+    }
     const { email, password } = req.body || {};
     if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
       return res.status(400).json({ error: 'Email and password are required.' });
@@ -391,7 +415,7 @@ app.post('/api/auth/logout', requireAuth, async (req, res) => {
 });
 
 app.get('/api/auth/login-history', requireAuth, async (req, res) => {
-  const isAdmin = req.user.role === 'Admin' || req.user.role === 'Super Admin';
+  const isAdmin = !isDemoUser(req.user) && (req.user.role === 'Admin' || req.user.role === 'Super Admin');
   const rows = await getLoginHistory({ userId: req.user.id, isAdmin, limit: 30 });
   res.json(rows);
 });
@@ -400,8 +424,8 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({ user: req.user, csrfToken: req.csrfToken });
 });
 
-// ─── Admin User & Role Management ─────────────────────────────────────────────
-app.get('/api/users', requireAuth, requireRole('Admin', 'Super Admin'), async (req, res) => {
+// ─── Admin User & Role Management (Strictly Non-Demo) ────────────────────────
+app.get('/api/users', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin'), async (req, res) => {
   const users = await listUsers();
   res.json(users.map(sanitizeUser));
 });
@@ -434,6 +458,9 @@ app.get('/api/health', (req, res) => {
     dbMode,
     mqttConnected,
     authRequired: true,
+    demoLoginEnabled: process.env.DEMO_LOGIN_ENABLED === 'true',
+    demoSeedInitialized: demoSeedStatus.initialized,
+    demoSeedHasError: Boolean(demoSeedStatus.error),
     aiServiceUrl: process.env.AI_SERVICE_URL || 'http://localhost:8000',
     machinesCount: getDb().machines.length,
     uptimeSeconds: Math.round(process.uptime()),
@@ -442,11 +469,13 @@ app.get('/api/health', (req, res) => {
 });
 
 app.get('/api/audit-logs', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+  if (isDemoUser(req.user)) return res.json(demoState.auditLogs);
   res.json(getDb().auditLogs || []);
 });
 
 // ─── Device Registry Routes ───────────────────────────────────────────────────
 app.get('/api/devices', requireAuth, (req, res) => {
+  if (isDemoUser(req.user)) return res.json(demoState.devices);
   res.json(getDb().devices || []);
 });
 
@@ -492,8 +521,6 @@ app.get('/api/wokwi/files', requireAuth, (req, res) => {
 
 app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
   const body = req.body || {};
-  const db = getDb();
-  const autoSwitchLive = body.autoSwitchLive !== false;
 
   // Support either a single JSON payload or newline-delimited Wokwi Serial Monitor output
   let records = [];
@@ -519,6 +546,25 @@ app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
   if (!records.length) {
     return res.status(400).json({ error: 'No valid Wokwi JSON telemetry records found' });
   }
+
+  if (isDemoUser(req.user)) {
+    const demoPackets = [];
+    for (const rec of records) {
+      const pkt = ingestDemoWokwiPacket({ rec, machineId: body.machineId || rec.machineId });
+      if (pkt) {
+        io.to('demo').emit('telemetry', pkt);
+        demoPackets.push(pkt);
+      }
+    }
+    if (!demoPackets.length) {
+      return res.status(400).json({ error: 'All Wokwi telemetry records failed validation' });
+    }
+    recordDemoAudit(req.user, 'DEMO_WOKWI_INGEST', demoPackets[demoPackets.length - 1].machineId);
+    return res.json({ ok: true, isDemo: true, ingested: demoPackets.length, latest: demoPackets[demoPackets.length - 1] });
+  }
+
+  const db = getDb();
+  const autoSwitchLive = body.autoSwitchLive !== false;
 
   const emittedPackets = [];
   for (const rec of records) {
@@ -670,6 +716,17 @@ app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
 
 // ─── Machine Fleet CRUD ───────────────────────────────────────────────────────
 app.get('/api/machines', requireAuth, (req, res) => {
+  if (isDemoUser(req.user)) {
+    const packets = tickDemoTelemetry();
+    const packetMap = Object.fromEntries(packets.map((p) => [p.machineId, p]));
+    return res.json(
+      demoState.machines.map((m) => ({
+        ...m,
+        status: packetMap[m.id]?.status || m.status,
+        latest: packetMap[m.id] || demoState.latestTelemetry[m.id]
+      }))
+    );
+  }
   const db = getDb();
   const enriched = db.machines.map((m) => {
     const tick =
@@ -732,20 +789,42 @@ app.delete('/api/machines/:id', requireAuth, requireNonDemo, requireRole('Admin'
 });
 
 // ─── Mode Switch, Fault Injection & Fail-Safe Latched Safeguard ───────────────
-app.post('/api/machines/:id/mode', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
-  if ((req.user?.isDemo || req.user?.provider === 'demo') && req.body?.mode === 'LIVE') {
-    return res.status(403).json({ error: 'Demo Environment: LIVE hardware mode is restricted.' });
-  }
+app.post('/api/machines/:id/mode', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
   machine.mode = req.body.mode === 'LIVE' ? 'LIVE' : 'SIMULATION';
   recordAudit(db, saveDb, req.user, 'MODE_SWITCH', machine.id, machine.mode);
-  io.emit('machine_updated', machine);
+  io.to('prod').emit('machine_updated', machine);
   res.json(machine);
 });
 
 app.post('/api/machines/:id/fault', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+  if (isDemoUser(req.user)) {
+    const machine = demoState.machines.find((m) => m.id === req.params.id);
+    if (!machine) return res.status(404).json({ error: 'Demo machine not found' });
+    machine.faultInjection = req.body.fault || 'normal';
+    if (machine.faultInjection !== 'normal') {
+      machine.safeguardTripped = false;
+      const alert = {
+        id: `DEMO-ALT-${Date.now().toString().slice(-5)}`,
+        machineId: machine.id,
+        machineName: machine.name,
+        severity: machine.faultInjection === 'thermal_runaway' || machine.faultInjection === 'misalignment' ? 'CRITICAL' : 'WARNING',
+        zone: machine.faultInjection === 'misalignment' ? 'Zone D' : 'Zone C',
+        sourceType: 'DEMO_SIMULATED',
+        message: `Demo simulated fault injected: ${machine.faultInjection.replace('_', ' ').toUpperCase()}`,
+        timestamp: new Date().toISOString(),
+        acknowledged: false
+      };
+      demoState.alerts.unshift(alert);
+      demoState.alerts = demoState.alerts.slice(0, 50);
+      io.to('demo').emit('new_alert', alert);
+    }
+    recordDemoAudit(req.user, 'DEMO_FAULT_INJECT', machine.id, machine.faultInjection);
+    io.to('demo').emit('machine_updated', machine);
+    return res.json(machine);
+  }
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -766,14 +845,37 @@ app.post('/api/machines/:id/fault', requireAuth, requireRole('Admin', 'Super Adm
     };
     db.alerts.unshift(alert);
     db.alerts = db.alerts.slice(0, 50);
-    io.emit('new_alert', alert);
+    io.to('prod').emit('new_alert', alert);
   }
   saveDb();
-  io.emit('machine_updated', machine);
+  io.to('prod').emit('machine_updated', machine);
   res.json(machine);
 });
 
 app.post('/api/machines/:id/safeguard', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+  if (isDemoUser(req.user)) {
+    const machine = demoState.machines.find((m) => m.id === req.params.id);
+    if (!machine) return res.status(404).json({ error: 'Demo machine not found' });
+    machine.safeguardTripped = true;
+    machine.faultLatched = true;
+    machine.status = 'SAFE_STANDBY';
+    const alert = {
+      id: `DEMO-ALT-${Date.now().toString().slice(-5)}`,
+      machineId: machine.id,
+      machineName: machine.name,
+      severity: 'CRITICAL',
+      zone: 'Zone D',
+      sourceType: 'DEMO_SIMULATED',
+      message: 'Demo Software Safeguard Relay Command Issued (Sandbox Only).',
+      timestamp: new Date().toISOString(),
+      acknowledged: false
+    };
+    demoState.alerts.unshift(alert);
+    recordDemoAudit(req.user, 'DEMO_SAFEGUARD_TRIP', machine.id);
+    io.to('demo').emit('new_alert', alert);
+    io.to('demo').emit('machine_updated', machine);
+    return res.json({ success: true, machine });
+  }
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -797,12 +899,24 @@ app.post('/api/machines/:id/safeguard', requireAuth, requireRole('Admin', 'Super
   };
   db.alerts.unshift(alert);
   recordAudit(db, saveDb, req.user, 'SAFEGUARD_TRIP', machine.id);
-  io.emit('new_alert', alert);
-  io.emit('machine_updated', machine);
+  io.to('prod').emit('new_alert', alert);
+  io.to('prod').emit('machine_updated', machine);
   res.json({ success: true, machine });
 });
 
 app.post('/api/machines/:id/reset', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
+  if (isDemoUser(req.user)) {
+    const machine = demoState.machines.find((m) => m.id === req.params.id);
+    if (!machine) return res.status(404).json({ error: 'Demo machine not found' });
+    machine.safeguardTripped = false;
+    machine.faultLatched = false;
+    machine.faultInjection = 'normal';
+    machine.status = 'HEALTHY';
+    machine.healthScore = 98;
+    recordDemoAudit(req.user, 'DEMO_SAFEGUARD_RESET', machine.id);
+    io.to('demo').emit('machine_updated', machine);
+    return res.json({ success: true, machine });
+  }
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -816,7 +930,7 @@ app.post('/api/machines/:id/reset', requireAuth, requireRole('Admin', 'Super Adm
     mqttClient.publish(`nexustwin/devices/${machine.deviceId}/commands`, JSON.stringify({ action: 'RESET_RELAY' }), { qos: 1 });
   }
   recordAudit(db, saveDb, req.user, 'SAFEGUARD_RESET', machine.id);
-  io.emit('machine_updated', machine);
+  io.to('prod').emit('machine_updated', machine);
   res.json({ success: true, machine });
 });
 
@@ -827,6 +941,15 @@ app.get('/api/telemetry/history', requireAuth, async (req, res) => {
   const rangeMs = { '1h': 3600000, '24h': 86400000, '7d': 7 * 86400000, '30d': 30 * 86400000 }[range] || 3600000;
   const startMs = from ? new Date(from).getTime() : now - rangeMs;
   const endMs = to ? new Date(to).getTime() : now;
+
+  if (isDemoUser(req.user)) {
+    const targetId = demoState.telemetryHistory[machineId] ? machineId : (demoState.machines[0]?.id || machineId);
+    const list = (demoState.telemetryHistory[targetId] || []).filter((pt) => {
+      const t = new Date(pt.timestamp).getTime();
+      return t >= startMs && t <= endMs;
+    });
+    return res.json({ machineId: targetId, source: 'demo-sandbox', count: list.length, data: list.slice(-200) });
+  }
 
   if (dbMode === 'mongodb') {
     const docs = await models.Telemetry.find({
@@ -888,11 +1011,12 @@ app.post('/api/ai/what-if', requireAuth, requireRole('Admin', 'Super Admin', 'Re
 
 app.post('/api/ai/copilot', requireAuth, async (req, res) => {
   const { machineId, question } = req.body || {};
-  const db = getDb();
+  const demoMode = isDemoUser(req.user);
+  const db = demoMode ? demoState : getDb();
   const machine = db.machines.find((m) => m.id === machineId) || db.machines[0];
-  const t = machine.mode === 'LIVE'
+  const t = (!demoMode && machine.mode === 'LIVE')
     ? getLiveDeviceState(machine)
-    : (latestTelemetry[machine?.id] || generateTelemetryTick(machine, db.settings.calibration));
+    : ((demoMode ? demoState.latestTelemetry[machine?.id] : latestTelemetry[machine?.id]) || generateTelemetryTick(machine, db.settings.calibration));
 
   if (t.status === 'WAITING_FOR_DEVICE' || t.status === 'DEVICE_OFFLINE') {
     return res.json({
@@ -955,9 +1079,20 @@ app.post('/api/ai/copilot', requireAuth, async (req, res) => {
 });
 
 // ─── Alerts, Maintenance, Reports & Settings ──────────────────────────────────
-app.get('/api/alerts', requireAuth, (req, res) => res.json(getDb().alerts));
+app.get('/api/alerts', requireAuth, (req, res) => {
+  if (isDemoUser(req.user)) return res.json(demoState.alerts);
+  res.json(getDb().alerts);
+});
 
 app.post('/api/alerts/:id/ack', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+  if (isDemoUser(req.user)) {
+    const alert = demoState.alerts.find((a) => a.id === req.params.id);
+    if (!alert) return res.status(404).json({ error: 'Demo alert not found' });
+    alert.acknowledged = true;
+    alert.acknowledgedBy = req.user.email;
+    recordDemoAudit(req.user, 'DEMO_ALERT_ACK', alert.id);
+    return res.json(alert);
+  }
   const db = getDb();
   const alert = db.alerts.find((a) => a.id === req.params.id);
   if (!alert) return res.status(404).json({ error: 'Alert not found' });
@@ -967,9 +1102,27 @@ app.post('/api/alerts/:id/ack', requireAuth, requireRole('Admin', 'Super Admin',
   res.json(alert);
 });
 
-app.get('/api/maintenance', requireAuth, (req, res) => res.json(getDb().maintenance));
+app.get('/api/maintenance', requireAuth, (req, res) => {
+  if (isDemoUser(req.user)) return res.json(demoState.maintenance);
+  res.json(getDb().maintenance);
+});
 
 app.post('/api/maintenance', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
+  if (isDemoUser(req.user)) {
+    const item = {
+      id: `DEMO-MNT-${Date.now().toString().slice(-4)}`,
+      machineId: req.body.machineId || 'DEMO-MTR-01',
+      machineName: req.body.machineName || 'Demo Conveyor Motor A1',
+      task: req.body.task || 'Demo Inspection',
+      priority: req.body.priority || 'MEDIUM',
+      status: 'SCHEDULED',
+      dueDate: req.body.dueDate || new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0],
+      rulHours: Number(req.body.rulHours) || 850
+    };
+    demoState.maintenance.unshift(item);
+    recordDemoAudit(req.user, 'DEMO_WORK_ORDER_CREATE', item.id, item.task);
+    return res.status(201).json(item);
+  }
   const db = getDb();
   const item = {
     id: `MNT-${Date.now().toString().slice(-4)}`,
@@ -987,6 +1140,13 @@ app.post('/api/maintenance', requireAuth, requireRole('Admin', 'Super Admin', 'R
 });
 
 app.patch('/api/maintenance/:id', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Maintenance Engineer'), (req, res) => {
+  if (isDemoUser(req.user)) {
+    const item = demoState.maintenance.find((m) => m.id === req.params.id);
+    if (!item) return res.status(404).json({ error: 'Demo work order not found' });
+    Object.assign(item, req.body);
+    recordDemoAudit(req.user, 'DEMO_WORK_ORDER_UPDATE', item.id, item.status);
+    return res.json(item);
+  }
   const db = getDb();
   const item = db.maintenance.find((m) => m.id === req.params.id);
   if (!item) return res.status(404).json({ error: 'Work order not found' });
@@ -996,7 +1156,7 @@ app.patch('/api/maintenance/:id', requireAuth, requireRole('Admin', 'Super Admin
 });
 
 app.get('/api/reports/summary', requireAuth, (req, res) => {
-  const db = getDb();
+  const db = isDemoUser(req.user) ? demoState : getDb();
   const totalMachines = db.machines.length;
   const healthyCount = db.machines.filter((m) => m.status === 'HEALTHY').length;
   const avgHealth = Math.round(db.machines.reduce((acc, m) => acc + (m.healthScore || 90), 0) / Math.max(1, totalMachines));
@@ -1012,10 +1172,12 @@ app.get('/api/reports/summary', requireAuth, (req, res) => {
 });
 
 app.get('/api/reports/export', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
-  const db = getDb();
+  const demoMode = isDemoUser(req.user);
+  const db = demoMode ? demoState : getDb();
+  const telMap = demoMode ? demoState.latestTelemetry : latestTelemetry;
   const rows = ['MachineID,Name,Location,Mode,Status,HealthScore,RUL_Hours,RPM,Vibration_mm_s,Kurtosis,Temp_C,Current_A'];
   db.machines.forEach((m) => {
-    const t = latestTelemetry[m.id] || {};
+    const t = telMap[m.id] || {};
     rows.push(`${m.id},"${m.name}","${m.location}",${m.mode},${m.status},${m.healthScore},${m.rulHours},${t.rpm ?? 0},${t.vibrationRms ?? 0},${t.kurtosis ?? 3.0},${t.temperature ?? 0},${t.current ?? 0}`);
   });
   res.setHeader('Content-Type', 'text/csv');
@@ -1023,7 +1185,12 @@ app.get('/api/reports/export', requireAuth, requireRole('Admin', 'Super Admin', 
   res.send(rows.join('\n'));
 });
 
-app.get('/api/settings', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => res.json({ ...getDb().settings, mqttConnected, dbMode }));
+app.get('/api/settings', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+  if (isDemoUser(req.user)) {
+    return res.json({ ...demoState.settings, mqttConnected: false, dbMode: 'demo-sandbox' });
+  }
+  res.json({ ...getDb().settings, mqttConnected, dbMode });
+});
 
 app.put('/api/settings', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin'), (req, res) => {
   const db = getDb();
@@ -1035,6 +1202,7 @@ app.put('/api/settings', requireAuth, requireNonDemo, requireRole('Admin', 'Supe
 
 // ─── Design Studio & Digital Twin Registration Routes ─────────────────────────
 app.get('/api/designs', requireAuth, (req, res) => {
+  if (isDemoUser(req.user)) return res.json(demoState.designs);
   res.json(getDb().designs || []);
 });
 
@@ -1159,7 +1327,7 @@ app.post('/api/designs/:id/register-twin', requireAuth, requireNonDemo, requireR
 
 // ─── Real-Time Telemetry Simulation & Socket.IO Auth ──────────────────────────
 if (!process.env.VERCEL) {
-  setInterval(() => {
+  setInterval(async () => {
     const db = getDb();
     db.machines.forEach((machine) => {
       if (machine.mode === 'SIMULATION') {
@@ -1168,25 +1336,40 @@ if (!process.env.VERCEL) {
         appendTelemetryHistory(machine.id, packet);
         machine.status = packet.status;
         machine.healthScore = packet.status === 'HEALTHY' ? 96 : packet.status === 'ADVISORY' ? 78 : packet.status === 'WARNING' ? 58 : packet.status === 'SAFE_STANDBY' ? 85 : 32;
-        io.emit('telemetry', packet);
+        io.to('prod').emit('telemetry', packet);
       } else {
         const liveState = getLiveDeviceState(machine);
         if (liveState.status === 'WAITING_FOR_DEVICE' || liveState.status === 'DEVICE_OFFLINE' || liveState.status === 'STALE_DATA') {
-          io.emit('telemetry', liveState);
+          io.to('prod').emit('telemetry', liveState);
         }
       }
     });
+
+    const demoPackets = tickDemoTelemetry();
+    demoPackets.forEach((pkt) => io.to('demo').emit('telemetry', pkt));
+
+    // Re-validate active socket sessions so expired demo accounts or revoked sessions disconnect immediately
+    for (const [, sock] of io.sockets.sockets) {
+      if (!sock.cookieHeader) continue;
+      const valid = await verifySocketSession(sock.cookieHeader).catch(() => null);
+      if (!valid) {
+        sock.emit('session_expired', { error: 'Session expired or revoked.' });
+        sock.disconnect(true);
+      }
+    }
   }, 1000);
 }
 
 io.use(async (socket, next) => {
   try {
-    const resolved = await verifySocketSession(socket.handshake?.headers?.cookie);
+    const cookieHeader = socket.handshake?.headers?.cookie;
+    const resolved = await verifySocketSession(cookieHeader);
     if (!resolved) {
       return next(new Error('Application session expired or required'));
     }
     socket.user = resolved.user;
     socket.sessionId = resolved.session.sid;
+    socket.cookieHeader = cookieHeader;
     next();
   } catch {
     next(new Error('Invalid or expired socket session'));
@@ -1194,7 +1377,10 @@ io.use(async (socket, next) => {
 });
 
 io.on('connection', (socket) => {
-  Object.values(latestTelemetry).forEach((pkt) => socket.emit('telemetry', pkt));
+  const isDemo = isDemoUser(socket.user);
+  socket.join(isDemo ? 'demo' : 'prod');
+  const initialMap = isDemo ? demoState.latestTelemetry : latestTelemetry;
+  Object.values(initialMap).forEach((pkt) => socket.emit('telemetry', pkt));
 });
 
 // ─── Structured Error Logging Middleware ─────────────────────────────────────

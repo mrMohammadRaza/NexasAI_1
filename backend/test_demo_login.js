@@ -1,6 +1,7 @@
 const assert = require('assert');
 const http = require('http');
 const bcrypt = require('bcryptjs');
+const { io: ioClient } = require('socket.io-client');
 
 process.env.NODE_ENV = 'test';
 process.env.VERCEL = '1';
@@ -35,6 +36,11 @@ function extractCookie(res) {
 
 async function runTests() {
   console.log('=== DEMO ACCOUNT LOGIN & ISOLATION TESTS ===');
+
+  // Reset only test demo users before testing idempotent seeding
+  const initDb = getDb();
+  initDb.users = (initDb.users || []).filter((u) => !u.isDemo);
+  saveDb();
 
   // Seed idempotently (run twice to verify idempotency)
   const seed1 = await seedDemoAccounts();
@@ -116,22 +122,22 @@ async function runTests() {
     assert.strictEqual(unknownRes.status, 401);
     console.log('✓ 6. Invalid password & unknown email rejected (401)');
 
-    // 7. Session hydration & CSRF enforcement
+    // 7. Session hydration & CSRF enforcement against isolated demo machine
     const meRes = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: adminCookie } });
     assert.strictEqual(meRes.status, 200);
-    const noCsrfRes = await fetch(`${baseUrl}/api/machines/MTR-001/fault`, {
+    const noCsrfRes = await fetch(`${baseUrl}/api/machines/DEMO-MTR-01/fault`, {
       method: 'POST',
       headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ fault: 'normal' })
     });
     assert.strictEqual(noCsrfRes.status, 403);
-    const withCsrfRes = await fetch(`${baseUrl}/api/machines/MTR-001/fault`, {
+    const withCsrfRes = await fetch(`${baseUrl}/api/machines/DEMO-MTR-01/fault`, {
       method: 'POST',
       headers: { Cookie: adminCookie, 'X-CSRF-Token': adminBody.csrfToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fault: 'normal' })
+      body: JSON.stringify({ fault: 'bearing_wear' })
     });
     assert.strictEqual(withCsrfRes.status, 200);
-    console.log('✓ 7. Session hydration & CSRF enforcement verified');
+    console.log('✓ 7. Session hydration & CSRF enforcement verified on demo sandbox');
 
     // 8. RBAC restrictions on Demo Operator & Demo Engineer
     const opSettingsRes = await fetch(`${baseUrl}/api/settings`, { headers: { Cookie: opCookie } });
@@ -140,35 +146,71 @@ async function runTests() {
     assert.strictEqual(engUsersRes.status, 403);
     console.log('✓ 8. RBAC restrictions enforced for Demo Operator and Demo Engineer');
 
-    // 9. Demo isolation: Demo Admin cannot mutate production infrastructure or elevate privileges
-    const demoCreateMachine = await fetch(`${baseUrl}/api/machines`, {
+    // 9. Demo isolation: Demo Admin cannot read/mutate production users, devices, machines, settings, or designs
+    const prodBefore = JSON.stringify({
+      machines: getDb().machines,
+      alerts: getDb().alerts,
+      maintenance: getDb().maintenance,
+      devices: getDb().devices,
+      settings: getDb().settings
+    });
+
+    const blockedCalls = [
+      ['GET', '/api/users'],
+      ['PATCH', '/api/users/usr-5/role', { role: 'Super Admin' }],
+      ['PATCH', '/api/users/usr-5/status', { isActive: false }],
+      ['POST', '/api/devices', { deviceId: 'PROD-HACK-01' }],
+      ['POST', '/api/machines', { name: 'Unauthorized Prod Motor' }],
+      ['PATCH', '/api/machines/MTR-001', { name: 'Hacked' }],
+      ['DELETE', '/api/machines/MTR-001'],
+      ['POST', '/api/machines/MTR-001/mode', { mode: 'LIVE' }],
+      ['PUT', '/api/settings', { mqttBrokerUrl: 'mqtt://evil.example.com' }],
+      ['POST', '/api/designs', { name: 'Fake Design' }],
+      ['PUT', '/api/designs/DSN-001', { name: 'Hacked Design' }],
+      ['DELETE', '/api/designs/DSN-001'],
+      ['POST', '/api/designs/DSN-001/register-twin']
+    ];
+    for (const [method, path, body] of blockedCalls) {
+      const r = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          Cookie: adminCookie,
+          ...(method !== 'GET' ? { 'X-CSRF-Token': adminBody.csrfToken, 'Content-Type': 'application/json' } : {})
+        },
+        ...(body ? { body: JSON.stringify(body) } : {})
+      });
+      assert.strictEqual(r.status, 403, `Demo Admin ${method} ${path} must return 403, got ${r.status}`);
+    }
+
+    // Demo operational mutations (safeguard, reset, wokwi, alert ack, maintenance) only touch demoState, never production db
+    await fetch(`${baseUrl}/api/machines/DEMO-MTR-01/safeguard`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie, 'X-CSRF-Token': adminBody.csrfToken }
+    });
+    await fetch(`${baseUrl}/api/machines/DEMO-MTR-01/reset`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie, 'X-CSRF-Token': adminBody.csrfToken }
+    });
+    await fetch(`${baseUrl}/api/wokwi/telemetry`, {
       method: 'POST',
       headers: { Cookie: adminCookie, 'X-CSRF-Token': adminBody.csrfToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Unauthorized Prod Motor' })
+      body: JSON.stringify({ deviceId: 'DEMO-NTX-01', temperatureC: 72, vibrationMps2: 3.1, currentA: 8.2, rpm: 1400 })
     });
-    assert.strictEqual(demoCreateMachine.status, 403);
-
-    const demoPutSettings = await fetch(`${baseUrl}/api/settings`, {
-      method: 'PUT',
-      headers: { Cookie: adminCookie, 'X-CSRF-Token': adminBody.csrfToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mqttBrokerUrl: 'mqtt://evil.example.com' })
-    });
-    assert.strictEqual(demoPutSettings.status, 403);
-
-    const demoLiveMode = await fetch(`${baseUrl}/api/machines/MTR-001/mode`, {
+    await fetch(`${baseUrl}/api/maintenance`, {
       method: 'POST',
       headers: { Cookie: adminCookie, 'X-CSRF-Token': adminBody.csrfToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'LIVE' })
+      body: JSON.stringify({ task: 'Demo Sandbox Work Order' })
     });
-    assert.strictEqual(demoLiveMode.status, 403);
 
-    const demoRolePatch = await fetch(`${baseUrl}/api/users/usr-5/role`, {
-      method: 'PATCH',
-      headers: { Cookie: adminCookie, 'X-CSRF-Token': adminBody.csrfToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'Super Admin' })
+    const prodAfter = JSON.stringify({
+      machines: getDb().machines,
+      alerts: getDb().alerts,
+      maintenance: getDb().maintenance,
+      devices: getDb().devices,
+      settings: getDb().settings
     });
-    assert.strictEqual(demoRolePatch.status, 403);
-    console.log('✓ 9. Demo isolation blocks production infrastructure, settings, LIVE mode, and privilege escalation (403)');
+    assert.strictEqual(prodAfter, prodBefore, 'Production database must remain 100% untouched by demo operations');
+    console.log('✓ 9. Demo Admin blocked from all prod mutations (403) & demo mutations isolated from prod data');
 
     // 10. Login history recorded with provider = 'demo'
     const histRes = await fetch(`${baseUrl}/api/auth/login-history`, { headers: { Cookie: adminCookie } });
@@ -177,7 +219,7 @@ async function runTests() {
     assert.ok(hist.some((e) => e.email === 'demo.admin@nexustwin.ai' && e.provider === 'demo' && e.eventType === 'LOGIN_SUCCESS'));
     console.log('✓ 10. Login history recorded with provider = demo');
 
-    // 11. Disabled & expired demo accounts rejected
+    // 11. Disabled & expired demo accounts rejected AND expiry invalidates existing active sessions & Socket.IO
     const db = getDb();
     const engUser = db.users.find((u) => u.email === 'demo.engineer@nexustwin.ai');
     engUser.isActive = false;
@@ -197,9 +239,18 @@ async function runTests() {
       body: JSON.stringify({ email: 'demo.engineer@nexustwin.ai', password: TEST_PASSWORDS.engineer })
     });
     assert.strictEqual(expiredRes.status, 401);
+
+    // Existing engCookie must also be invalidated on HTTP & Socket.IO once demoExpiresAt is in the past
+    const expiredExistingSessionRes = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: engCookie } });
+    assert.strictEqual(expiredExistingSessionRes.status, 401);
+
+    const { verifySocketSession } = require('./middleware/security');
+    const sockValid = await verifySocketSession(engCookie);
+    assert.strictEqual(sockValid, null);
+
     engUser.demoExpiresAt = null;
     saveDb();
-    console.log('✓ 11. Disabled (403) and expired (401) demo accounts rejected');
+    console.log('✓ 11. Disabled (403) and expired (401) demo accounts rejected & existing sessions/sockets invalidated');
 
     // 12. Logout revokes session
     const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
@@ -211,15 +262,19 @@ async function runTests() {
     assert.strictEqual(postLogoutMe.status, 401);
     console.log('✓ 12. Logout revokes demo session (401)');
 
-    // 13. Disabling DEMO_LOGIN_ENABLED blocks demo login
+    // 13. Disabling DEMO_LOGIN_ENABLED blocks demo login & hides demo accounts from /api/auth/config
     process.env.DEMO_LOGIN_ENABLED = 'false';
+    const disabledCfgRes = await fetch(`${baseUrl}/api/auth/config`);
+    const disabledCfg = await disabledCfgRes.json();
+    assert.strictEqual(disabledCfg.demoLoginEnabled, false);
+    assert.strictEqual(disabledCfg.demoAccounts.length, 0);
     const disabledEnvRes = await fetch(`${baseUrl}/api/auth/demo-login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'demo.operator@nexustwin.ai', password: TEST_PASSWORDS.operator })
     });
     assert.strictEqual(disabledEnvRes.status, 403);
-    console.log('✓ 13. DEMO_LOGIN_ENABLED=false disables demo login (403)');
+    console.log('✓ 13. DEMO_LOGIN_ENABLED=false disables demo login & hides demo accounts from UI config');
 
     console.log('\nALL DEMO LOGIN & ISOLATION TESTS PASSED!');
   } finally {

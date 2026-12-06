@@ -176,7 +176,7 @@ async function verifySocketSession(cookieHeader) {
   const rawCookie = cookies[SESSION_COOKIE_NAME];
   if (!rawCookie) return null;
   const resolved = await resolveSessionFromCookieValue(rawCookie);
-  if (!resolved || resolved.disabled) return null;
+  if (!resolved || resolved.disabled || resolved.expiredDemo) return null;
   return { user: sanitizeUser(resolved.user), session: resolved.session };
 }
 
