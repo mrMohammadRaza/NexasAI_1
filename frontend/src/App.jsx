@@ -106,31 +106,32 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [designs, setDesigns] = useState([]);
 
-  const loadInitialData = async (role) => {
-    const canReadSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
-    try {
-      const [mList, aList, mntList, rep, setData, dsnList] = await Promise.all([
-        api.getMachines(),
-        api.getAlerts(),
-        api.getMaintenance(),
-        api.getReportSummary(),
-        canReadSettings ? api.getSettings().catch(() => null) : Promise.resolve(null),
-        api.getDesigns().catch(() => [])
-      ]);
-      setMachines(mList);
-      setAlerts(aList);
-      setMaintenance(mntList);
-      setReportSummary(rep);
-      setSettings(setData);
-      setDesigns(dsnList);
-      setSyncError(false);
-      if (mList.length && !mList.find((m) => m.id === selectedId)) {
-        setSelectedId(mList[0].id);
-      }
-    } catch (e) {
-      console.error('Init load error:', e);
-      setSyncError(true);
+  const loadInitialData = async (userRole) => {
+    const canReadUserSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(userRole);
+    const results = await Promise.allSettled([
+      api.getMachines(),
+      api.getAlerts(),
+      api.getMaintenance(),
+      api.getReportSummary(),
+      canReadUserSettings ? api.getSettings() : Promise.resolve(null),
+      api.getDesigns()
+    ]);
+
+    const [machinesResult, alertsResult, maintenanceResult, reportsResult, settingsResult, designsResult] = results;
+    if (machinesResult.status === 'fulfilled') {
+      const list = machinesResult.value;
+      setMachines(list);
+      if (list.length && !list.find((machine) => machine.id === selectedId)) setSelectedId(list[0].id);
     }
+    if (alertsResult.status === 'fulfilled') setAlerts(alertsResult.value);
+    if (maintenanceResult.status === 'fulfilled') setMaintenance(maintenanceResult.value);
+    if (reportsResult.status === 'fulfilled') setReportSummary(reportsResult.value);
+    if (settingsResult.status === 'fulfilled') setSettings(settingsResult.value);
+    if (designsResult.status === 'fulfilled') setDesigns(designsResult.value);
+
+    const failures = results.filter((result) => result.status === 'rejected');
+    setSyncError(failures.length > 0);
+    if (failures.length) console.error('Some dashboard modules failed to load:', failures.map((item) => item.reason));
   };
 
   useEffect(() => {
@@ -421,7 +422,7 @@ export default function App() {
           <div className="flex gap-1.5 rounded-xl p-1 skeuo-panel-inset text-xs">
             <button
               type="button"
-              onClick={() => { setAuthMode('login'); setLoginError(''); setAuthNotice(''); }}
+              onClick={() => { setAuthMode('login'); setLoginError(''); setAuthNotice(''); setTurnstileToken(''); }}
               className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
                 authMode === 'login' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
               }`}
@@ -430,7 +431,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => { setAuthMode('register'); setLoginError(''); setAuthNotice(''); }}
+              onClick={() => { setAuthMode('register'); setLoginError(''); setAuthNotice(''); setTurnstileToken(''); }}
               className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
                 authMode === 'register' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
               }`}
@@ -1266,7 +1267,7 @@ export default function App() {
                 )}
 
                 {/* 9. REPORTS & ANALYTICS */}
-                {activeTab === 'reports' && reportSummary && (
+                {activeTab === 'reports' && (reportSummary ? (
                   <div className="space-y-6">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <h3 className="font-display text-lg font-bold text-[#33271F]">Plant Reliability &amp; Audit Summary</h3>
@@ -1301,7 +1302,7 @@ export default function App() {
                       <KpiCard icon={Wrench} label="Open Work Orders" value={reportSummary.openWorkOrders} />
                     </div>
                   </div>
-                )}
+                ) : <GlassCard className="p-6"><p className="text-sm">Report data could not be loaded. Please refresh and try again.</p></GlassCard>)}
 
                 {/* 10. SETTINGS */}
                 {activeTab === 'settings' && (!canReadSettings ? (
