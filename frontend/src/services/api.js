@@ -1,147 +1,77 @@
 import { io } from 'socket.io-client';
-import { supabase, isSupabaseEnabled } from './supabase';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 const WS_URL = import.meta.env.VITE_WS_URL || '/';
 
+let csrfToken = '';
+
 export const socket = io(WS_URL, {
   transports: ['websocket', 'polling'],
+  withCredentials: true,
   autoConnect: false
 });
 
-export function connectSocket(token) {
-  if (!token) return;
-  socket.auth = { token };
+export function connectSocket() {
   if (socket.connected) socket.disconnect();
   socket.connect();
 }
 
 export function disconnectSocket() {
-  socket.auth = {};
   if (socket.connected) socket.disconnect();
 }
 
-async function tryRefresh() {
-  const refreshToken = localStorage.getItem('nexustwin_refresh_token');
-  if (!refreshToken) return null;
-  const res = await fetch(`${API_BASE}/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken })
-  });
-  if (!res.ok) {
-    localStorage.removeItem('nexustwin_token');
-    localStorage.removeItem('nexustwin_refresh_token');
-    return null;
-  }
-  const data = await res.json();
-  localStorage.setItem('nexustwin_token', data.token);
-  localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
-  connectSocket(data.token);
-  return data.token;
+export function setCsrfToken(token) {
+  csrfToken = token || '';
 }
 
-async function request(path, options = {}, retried = false) {
-  const token = localStorage.getItem('nexustwin_token');
+async function request(path, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const needsCsrf = !['GET', 'HEAD', 'OPTIONS'].includes(method);
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(needsCsrf && csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       ...(options.headers || {})
     },
     ...options
   });
 
-  if (res.status === 401 && !retried && !path.startsWith('/auth/')) {
-    const newToken = await tryRefresh();
-    if (newToken) return request(path, options, true);
-  }
-
   if (!res.ok) {
     const fallbackError = res.statusText ? `HTTP ${res.status} ${res.statusText}` : `HTTP ${res.status} Request failed`;
     const err = await res.json().catch(() => ({ error: fallbackError }));
-    throw new Error(err.error || fallbackError);
+    const error = new Error(err.error || fallbackError);
+    error.status = res.status;
+    throw error;
   }
   return res.json();
 }
 
 export const api = {
-  login: async (email, password, turnstileToken) => {
-    if (turnstileToken) {
-      await request('/auth/turnstile-verify', {
-        method: 'POST',
-        body: JSON.stringify({ turnstileToken })
-      });
-    }
-    if (isSupabaseEnabled && supabase) {
-      const { data: authData, error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) throw new Error(error.message);
-      const token = authData.session?.access_token;
-      const refreshToken = authData.session?.refresh_token;
-      if (token) localStorage.setItem('nexustwin_token', token);
-      if (refreshToken) localStorage.setItem('nexustwin_refresh_token', refreshToken);
-      connectSocket(token);
-      const sessionRes = await request('/auth/supabase-session', {
-        method: 'POST',
-        body: JSON.stringify({ eventType: 'LOGIN_SUCCESS', turnstileToken })
-      });
-      return { token, refreshToken, user: sessionRes.user };
-    }
-    const data = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
-    localStorage.setItem('nexustwin_token', data.token);
-    localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
-    connectSocket(data.token);
+  getAuthConfig: () => request('/auth/config'),
+  establishSession: async () => {
+    const data = await request('/auth/session', { method: 'POST' });
+    if (data?.csrfToken) setCsrfToken(data.csrfToken);
+    connectSocket();
     return data;
   },
-  register: async (name, email, password, turnstileToken) => {
-    if (turnstileToken) {
-      await request('/auth/turnstile-verify', {
-        method: 'POST',
-        body: JSON.stringify({ turnstileToken })
-      });
-    }
-    if (isSupabaseEnabled && supabase) {
-      const { data: authData, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: { data: { name } }
-      });
-      if (error) throw new Error(error.message);
-      if (!authData.session) {
-        return { requiresEmailConfirmation: true, email };
-      }
-      const token = authData.session.access_token;
-      const refreshToken = authData.session.refresh_token;
-      localStorage.setItem('nexustwin_token', token);
-      if (refreshToken) localStorage.setItem('nexustwin_refresh_token', refreshToken);
-      connectSocket(token);
-      const sessionRes = await request('/auth/supabase-session', {
-        method: 'POST',
-        body: JSON.stringify({ eventType: 'REGISTER', turnstileToken })
-      });
-      return { token, refreshToken, user: sessionRes.user };
-    }
-    const data = await request('/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password }) });
-    localStorage.setItem('nexustwin_token', data.token);
-    localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
-    connectSocket(data.token);
+  getMe: async () => {
+    const data = await request('/auth/me');
+    if (data?.csrfToken) setCsrfToken(data.csrfToken);
     return data;
   },
   logout: async () => {
-    const refreshToken = localStorage.getItem('nexustwin_refresh_token');
     try {
-      await request('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) });
-      if (isSupabaseEnabled && supabase) {
-        await supabase.auth.signOut().catch(() => {});
-      }
+      await request('/auth/logout', { method: 'POST' });
     } finally {
-      localStorage.removeItem('nexustwin_token');
-      localStorage.removeItem('nexustwin_refresh_token');
+      setCsrfToken('');
       disconnectSocket();
     }
   },
   getLoginHistory: () => request('/auth/login-history'),
-  getMe: () => request('/auth/me'),
+  getUsers: () => request('/users'),
+  updateUserRole: (id, role) => request(`/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
+  updateUserStatus: (id, isActive) => request(`/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
   getHealth: () => request('/health'),
   getMachines: () => request('/machines'),
   createMachine: (data) => request('/machines', { method: 'POST', body: JSON.stringify(data) }),

@@ -4,13 +4,38 @@ const userSchema = new mongoose.Schema({
   id: { type: String, required: true, unique: true },
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  passwordHash: { type: String, required: true },
   role: {
     type: String,
     enum: ['Super Admin', 'Admin', 'Reliability Engineer', 'Maintenance Engineer', 'Operator', 'Viewer'],
     default: 'Viewer'
-  }
+  },
+  provider: { type: String, default: 'cloudflare-access' },
+  cloudflareSubject: { type: String, default: null },
+  isActive: { type: Boolean, default: true },
+  lastLoginAt: { type: Date, default: null }
 }, { timestamps: true });
+
+const sessionSchema = new mongoose.Schema({
+  sid: { type: String, required: true, unique: true, index: true },
+  userId: { type: String, required: true, index: true },
+  email: { type: String, required: true, lowercase: true },
+  role: { type: String, required: true },
+  provider: { type: String, default: 'cloudflare-access' },
+  csrfToken: { type: String, required: true },
+  expiresAt: { type: Date, required: true, index: { expires: 0 } },
+  revokedAt: { type: Date, default: null }
+}, { timestamps: true });
+
+const loginHistorySchema = new mongoose.Schema({
+  id: { type: String, required: true, unique: true },
+  userId: { type: String, index: true, default: null },
+  email: { type: String, required: true, lowercase: true },
+  eventType: { type: String, enum: ['LOGIN_SUCCESS', 'LOGIN_DENIED', 'PROVISIONED', 'LOGOUT'], required: true },
+  ipAddress: { type: String, default: null },
+  userAgent: { type: String, default: null },
+  provider: { type: String, default: 'cloudflare-access' },
+  createdAt: { type: Date, default: Date.now, index: true }
+});
 
 const deviceSchema = new mongoose.Schema({
   deviceId: { type: String, required: true, unique: true },
@@ -161,5 +186,7 @@ module.exports = {
   Assembly: mongoose.model('Assembly', assemblySchema),
   SensorMapping: mongoose.model('SensorMapping', sensorMappingSchema),
   AIAnalysis: mongoose.model('AIAnalysis', aiAnalysisSchema),
-  AuditLog: mongoose.model('AuditLog', auditLogSchema)
+  AuditLog: mongoose.model('AuditLog', auditLogSchema),
+  Session: mongoose.model('Session', sessionSchema),
+  LoginHistory: mongoose.model('LoginHistory', loginHistorySchema)
 };

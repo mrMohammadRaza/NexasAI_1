@@ -5,7 +5,7 @@ import {
   FileBarChart2, Settings as SettingsIcon, ShieldAlert, RotateCcw,
   Zap, Thermometer, Gauge, Plus, Trash2, CheckCircle2, Download,
   Sliders, Radio, Menu, X, ArrowUpRight, Layers, Search,
-  ChevronLeft, ChevronRight, LogOut, Clock, ChevronDown, ShieldCheck, Eye, EyeOff
+  ChevronLeft, ChevronRight, LogOut, Clock, ChevronDown, ShieldCheck
 } from 'lucide-react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip
@@ -13,7 +13,6 @@ import {
 import { api, socket, connectSocket } from './services/api';
 import TelemetryCharts from './components/charts/TelemetryCharts';
 import GlassCard from './components/common/GlassCard';
-import TurnstileWidget from './components/auth/TurnstileWidget';
 
 const MotorTwin3D = lazy(() => import('./components/3d/MotorTwin3D'));
 const DesignStudio = lazy(() => import('./components/studio/DesignStudio'));
@@ -94,15 +93,14 @@ export default function App() {
   const [newTask, setNewTask] = useState({ task: '', priority: 'MEDIUM' });
   const [wsConnected, setWsConnected] = useState(false);
   const [syncError, setSyncError] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [authNotice, setAuthNotice] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
+  const [authConfig, setAuthConfig] = useState({
+    cloudflareAccessUrl: import.meta.env.VITE_CLOUDFLARE_ACCESS_URL || '',
+    configured: false
+  });
   const [selectedComponent, setSelectedComponent] = useState('DRIVE_END_BEARING');
   const [authUser, setAuthUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [authMode, setAuthMode] = useState('login');
-  const [loginForm, setLoginForm] = useState({ name: '', email: '', password: '' });
   const [loginError, setLoginError] = useState('');
   const [designs, setDesigns] = useState([]);
 
@@ -134,25 +132,36 @@ export default function App() {
   };
 
   useEffect(() => {
-    const token = localStorage.getItem('nexustwin_token');
-    if (token) {
-      api.getMe()
-        .then((r) => {
-          setAuthUser(r.user);
-          connectSocket(localStorage.getItem('nexustwin_token'));
-          loadInitialData(r.user?.role);
-          if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(r.user?.role)) {
-            api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+    const hydrateAuthenticatedUser = (user) => {
+      setAuthUser(user);
+      connectSocket();
+      loadInitialData(user?.role);
+      if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(user?.role)) {
+        api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+      }
+    };
+
+    api.getAuthConfig().then((cfg) => {
+      setAuthConfig((prev) => ({
+        ...prev,
+        ...cfg,
+        cloudflareAccessUrl: import.meta.env.VITE_CLOUDFLARE_ACCESS_URL || cfg?.cloudflareAccessUrl || ''
+      }));
+    }).catch(() => {});
+
+    api.getMe()
+      .then((r) => hydrateAuthenticatedUser(r.user))
+      .catch(async () => {
+        try {
+          const sess = await api.establishSession();
+          hydrateAuthenticatedUser(sess.user);
+        } catch (err) {
+          if (err?.status === 403) {
+            setLoginError(err.message);
           }
-        })
-        .catch(() => {
-          localStorage.removeItem('nexustwin_token');
-          localStorage.removeItem('nexustwin_refresh_token');
-        })
-        .finally(() => setAuthLoading(false));
-    } else {
-      setAuthLoading(false);
-    }
+        }
+      })
+      .finally(() => setAuthLoading(false));
 
     socket.on('connect', () => { setWsConnected(true); setSyncError(false); });
     socket.on('disconnect', () => setWsConnected(false));
@@ -391,7 +400,31 @@ export default function App() {
   }
 
   if (!authUser) {
-    const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY || '';
+    const accessUrl = import.meta.env.VITE_CLOUDFLARE_ACCESS_URL || authConfig.cloudflareAccessUrl || '';
+    const handleSecureLogin = async () => {
+      setLoginError('');
+      setAuthSubmitting(true);
+      try {
+        const sess = await api.establishSession();
+        setAuthUser(sess.user);
+        loadInitialData(sess.user?.role);
+        if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(sess.user?.role)) {
+          api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+        }
+      } catch (err) {
+        if (err?.status === 403) {
+          setLoginError(err.message);
+        } else if (accessUrl) {
+          window.location.assign(accessUrl);
+          return;
+        } else {
+          setLoginError(err?.message || 'Cloudflare Access URL (VITE_CLOUDFLARE_ACCESS_URL) is not configured.');
+        }
+      } finally {
+        setAuthSubmitting(false);
+      }
+    };
+
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F2EBDD] p-4">
         <div className="skeuo-card w-full max-w-md rounded-2xl p-7 space-y-5">
@@ -404,134 +437,32 @@ export default function App() {
               </div>
             </div>
             <span className="inline-flex items-center gap-1 rounded-full border border-[#D8C9B4] bg-[#FFF9EE] px-2.5 py-1 text-[10px] font-bold text-[#4E6E52]">
-              <ShieldCheck className="h-3.5 w-3.5" /> Supabase + CF
+              <ShieldCheck className="h-3.5 w-3.5" /> Cloudflare Zero Trust Protected
             </span>
           </div>
 
-          <div className="flex gap-1.5 rounded-xl p-1 skeuo-panel-inset text-xs">
-            <button
-              type="button"
-              onClick={() => { setAuthMode('login'); setLoginError(''); setAuthNotice(''); }}
-              className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
-                authMode === 'login' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => { setAuthMode('register'); setLoginError(''); setAuthNotice(''); }}
-              className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
-                authMode === 'register' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
-              }`}
-            >
-              Create Account
-            </button>
+          <div className="skeuo-panel-inset rounded-xl p-4 space-y-1.5">
+            <h2 className="font-display text-base font-bold text-[#33271F]">Secure Access Portal</h2>
+            <p className="text-xs text-[#50382C]">Sign in securely using Cloudflare Zero Trust.</p>
           </div>
 
           {loginError && (
-            <div className="rounded-xl bg-[#A64B3B]/15 border border-[#A64B3B]/40 px-3 py-2 text-xs font-medium text-[#A64B3B]">{loginError}</div>
-          )}
-
-          {authNotice && (
-            <div className="rounded-xl bg-[#4E6E52]/15 border border-[#4E6E52]/40 px-3 py-2 text-xs font-medium text-[#4E6E52]">{authNotice}</div>
-          )}
-
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setLoginError('');
-              setAuthNotice('');
-              if (turnstileSiteKey && !turnstileToken) {
-                setLoginError('Please complete the Cloudflare Turnstile verification first.');
-                return;
-              }
-              setAuthSubmitting(true);
-              try {
-                const res = authMode === 'login'
-                  ? await api.login(loginForm.email, loginForm.password, turnstileToken)
-                  : await api.register(loginForm.name, loginForm.email, loginForm.password, turnstileToken);
-                if (res?.requiresEmailConfirmation) {
-                  setAuthNotice(`Account created for ${res.email}. Check your inbox to confirm your email, then sign in.`);
-                  setAuthMode('login');
-                  return;
-                }
-                setAuthUser(res.user);
-                loadInitialData(res.user?.role);
-                if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(res.user?.role)) {
-                  api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
-                }
-              } catch (err) {
-                setLoginError(err.message);
-              } finally {
-                setAuthSubmitting(false);
-              }
-            }}
-            className="space-y-3"
-          >
-            {authMode === 'register' && (
-              <input
-                type="text"
-                placeholder="Full Name"
-                value={loginForm.name}
-                onChange={(e) => setLoginForm({ ...loginForm, name: e.target.value })}
-                className="skeuo-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                required
-              />
-            )}
-            <input
-              type="email"
-              placeholder="Work Email Address"
-              value={loginForm.email}
-              onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
-              className="skeuo-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              required
-            />
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                placeholder="Password (min 6 chars)"
-                minLength={6}
-                value={loginForm.password}
-                onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
-                className="skeuo-input w-full rounded-xl px-3.5 py-2.5 pr-10 text-sm"
-                required
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#897D70] hover:text-[#33271F]"
-                aria-label="Toggle password visibility"
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
+            <div className="rounded-xl bg-[#A64B3B]/15 border border-[#A64B3B]/40 px-3 py-2 text-xs font-medium text-[#A64B3B]">
+              {loginError}
             </div>
+          )}
 
-            {turnstileSiteKey && (
-              <TurnstileWidget
-                siteKey={turnstileSiteKey}
-                action={authMode}
-                onVerify={(tok) => setTurnstileToken(tok)}
-                onExpire={() => setTurnstileToken('')}
-                onError={() => setTurnstileToken('')}
-              />
-            )}
-
-            <button
-              type="submit"
-              disabled={authSubmitting}
-              className="skeuo-btn-primary w-full rounded-xl py-2.5 text-sm font-bold disabled:opacity-60"
-            >
-              {authSubmitting
-                ? 'Verifying...'
-                : authMode === 'login'
-                  ? 'Sign In to NexusTwin'
-                  : 'Create NexusTwin Account'}
-            </button>
-          </form>
+          <button
+            type="button"
+            onClick={handleSecureLogin}
+            disabled={authSubmitting}
+            className="skeuo-btn-primary w-full rounded-xl py-3 text-sm font-bold disabled:opacity-60"
+          >
+            {authSubmitting ? 'Verifying Cloudflare Access...' : 'Continue with Secure Login'}
+          </button>
 
           <p className="text-center text-[11px] text-[#897D70]">
-            Protected by Cloudflare Turnstile • Authenticated &amp; persisted via Supabase Postgres
+            Identity verification protected by Cloudflare Access.
           </p>
         </div>
       </div>

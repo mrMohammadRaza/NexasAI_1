@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const bcrypt = require('bcryptjs');
 
 const os = require('os');
 const DB_FILE = process.env.VERCEL
@@ -16,43 +15,67 @@ const defaultUsers = IS_PROD
         id: 'usr-0',
         name: 'Super Admin',
         email: 'superadmin@nexustwin.ai',
-        passwordHash: bcrypt.hashSync('super123', 10),
-        role: 'Super Admin'
+        role: 'Super Admin',
+        provider: 'cloudflare-access',
+        cloudflareSubject: null,
+        isActive: true,
+        lastLoginAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z'
       },
       {
         id: 'usr-1',
         name: 'Admin Engineer',
         email: 'admin@nexustwin.ai',
-        passwordHash: bcrypt.hashSync('admin123', 10),
-        role: 'Admin'
+        role: 'Admin',
+        provider: 'cloudflare-access',
+        cloudflareSubject: null,
+        isActive: true,
+        lastLoginAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z'
       },
       {
         id: 'usr-2',
         name: 'Reliability Lead',
         email: 'engineer@nexustwin.ai',
-        passwordHash: bcrypt.hashSync('engineer123', 10),
-        role: 'Reliability Engineer'
+        role: 'Reliability Engineer',
+        provider: 'cloudflare-access',
+        cloudflareSubject: null,
+        isActive: true,
+        lastLoginAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z'
       },
       {
         id: 'usr-3',
         name: 'Maintenance Lead',
         email: 'maint@nexustwin.ai',
-        passwordHash: bcrypt.hashSync('maint123', 10),
-        role: 'Maintenance Engineer'
+        role: 'Maintenance Engineer',
+        provider: 'cloudflare-access',
+        cloudflareSubject: null,
+        isActive: true,
+        lastLoginAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z'
       },
       {
         id: 'usr-4',
         name: 'Floor Operator',
         email: 'operator@nexustwin.ai',
-        passwordHash: bcrypt.hashSync('operator123', 10),
-        role: 'Operator'
+        role: 'Operator',
+        provider: 'cloudflare-access',
+        cloudflareSubject: null,
+        isActive: true,
+        lastLoginAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z'
       },
       {
         id: 'usr-5',
         name: 'Plant Viewer',
         email: 'viewer@nexustwin.ai',
-        passwordHash: bcrypt.hashSync('viewer123', 10),
-        role: 'Viewer'
+        role: 'Viewer',
+        provider: 'cloudflare-access',
+        cloudflareSubject: null,
+        isActive: true,
+        lastLoginAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z'
       }
     ];
 
@@ -228,7 +251,9 @@ const defaultData = {
       }
     }
   ],
-  telemetryHistory: {}
+  telemetryHistory: {},
+  sessions: [],
+  loginHistory: []
 };
 
 function ensureDb() {
@@ -240,6 +265,9 @@ function ensureDb() {
       return JSON.parse(JSON.stringify(defaultData));
     }
     const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    if (!parsed.users || !parsed.users.length) {
+      parsed.users = JSON.parse(JSON.stringify(defaultData.users));
+    }
     if (!parsed.designs || !parsed.designs.length) {
       parsed.designs = JSON.parse(JSON.stringify(defaultData.designs));
     }
@@ -259,6 +287,20 @@ function ensureDb() {
     }
     if (!parsed.auditLogs) parsed.auditLogs = [];
     if (!parsed.telemetryHistory) parsed.telemetryHistory = {};
+    if (!parsed.sessions) parsed.sessions = [];
+    if (!parsed.loginHistory) parsed.loginHistory = [];
+    if (Array.isArray(parsed.users)) {
+      parsed.users = parsed.users.map((u) => {
+        const { passwordHash, ...rest } = u;
+        return {
+          provider: 'cloudflare-access',
+          cloudflareSubject: null,
+          isActive: true,
+          lastLoginAt: null,
+          ...rest
+        };
+      });
+    }
     return parsed;
   } catch {
     return JSON.parse(JSON.stringify(defaultData));
