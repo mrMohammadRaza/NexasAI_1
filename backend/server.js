@@ -34,6 +34,7 @@ const {
   verifyTurnstileToken,
   logSupabaseAuthEvent
 } = require('./supabaseClient');
+const { isGeminiConfigured, generateGeminiDiagnostic } = require('./geminiService');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -394,6 +395,7 @@ app.get('/api/health', (req, res) => {
     mqttConnected,
     authRequired: true,
     aiServiceUrl: process.env.AI_SERVICE_URL || 'http://localhost:8000',
+    geminiConfigured: isGeminiConfigured(),
     machinesCount: getDb().machines.length,
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString()
@@ -880,10 +882,22 @@ app.post('/api/ai/copilot', requireAuth, async (req, res) => {
     recommendation = 'No intervention required. Continue monitoring.';
   }
 
+  const geminiResult = await generateGeminiDiagnostic({
+    question,
+    machine,
+    telemetry: { ...t, sourceType: machine.mode },
+    baselineDiagnosis: diagnosis,
+    baselineRecommendation: recommendation,
+    modelVersion: modelLabel
+  });
+
   res.json({
     machineId: machine.id,
     question: question || 'Run grounded diagnostic analysis',
-    aiServiceUsed: Boolean(aiDiag),
+    aiServiceUsed: Boolean(aiDiag || geminiResult),
+    geminiUsed: Boolean(geminiResult),
+    gemini: geminiResult,
+    aiProvider: geminiResult ? 'gemini' : (aiDiag ? 'isolation-forest' : 'rules-fallback'),
     modelVersion: modelLabel,
     groundedTelemetry: {
       rpm: t.rpm,
@@ -895,8 +909,8 @@ app.post('/api/ai/copilot', requireAuth, async (req, res) => {
       anomalyScore: effectiveScore,
       sourceType: machine.mode
     },
-    diagnosis,
-    recommendation,
+    diagnosis: geminiResult?.diagnosis || diagnosis,
+    recommendation: geminiResult?.recommendation || recommendation,
     standardReference: 'ISO 10816-3 Industrial Rotating Machinery Vibration Severity'
   });
 });
