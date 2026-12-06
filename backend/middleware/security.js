@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { isSupabaseConfigured, verifySupabaseToken } = require('../supabaseClient');
 
 const IS_PROD = process.env.NODE_ENV === 'production' && !process.env.VERCEL_DEV;
 
@@ -102,12 +103,26 @@ function revokeSession(accessToken, refreshToken, userId) {
   }
 }
 
-function requireAuth(req, res, next) {
+async function verifyAnyToken(token) {
+  if (!token || revokedAccessTokens.has(token)) return null;
+  try {
+    const decoded = verifyAccessToken(token);
+    if (decoded) return decoded;
+  } catch {
+    // Fall through to Supabase JWT verification
+  }
+  if (isSupabaseConfigured()) {
+    return await verifySupabaseToken(token);
+  }
+  return null;
+}
+
+async function requireAuth(req, res, next) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'Authentication required' });
   try {
-    const decoded = verifyAccessToken(token);
+    const decoded = await verifyAnyToken(token);
     if (!decoded) return res.status(401).json({ error: 'Token revoked or invalid' });
     req.user = decoded;
     req.token = token;
@@ -156,6 +171,7 @@ module.exports = {
   sanitizeInput,
   issueTokens,
   verifyAccessToken,
+  verifyAnyToken,
   rotateRefreshToken,
   revokeSession,
   requireAuth,

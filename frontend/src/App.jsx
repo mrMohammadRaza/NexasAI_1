@@ -5,7 +5,7 @@ import {
   FileBarChart2, Settings as SettingsIcon, ShieldAlert, RotateCcw,
   Zap, Thermometer, Gauge, Plus, Trash2, CheckCircle2, Download,
   Sliders, Radio, Menu, X, ArrowUpRight, Layers, Search,
-  ChevronLeft, ChevronRight, LogOut, Clock, ChevronDown
+  ChevronLeft, ChevronRight, LogOut, Clock, ChevronDown, ShieldCheck, Eye, EyeOff
 } from 'lucide-react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip
@@ -13,6 +13,7 @@ import {
 import { api, socket, connectSocket } from './services/api';
 import TelemetryCharts from './components/charts/TelemetryCharts';
 import GlassCard from './components/common/GlassCard';
+import TurnstileWidget from './components/auth/TurnstileWidget';
 
 const MotorTwin3D = lazy(() => import('./components/3d/MotorTwin3D'));
 const DesignStudio = lazy(() => import('./components/studio/DesignStudio'));
@@ -93,6 +94,10 @@ export default function App() {
   const [newTask, setNewTask] = useState({ task: '', priority: 'MEDIUM' });
   const [wsConnected, setWsConnected] = useState(false);
   const [syncError, setSyncError] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [selectedComponent, setSelectedComponent] = useState('DRIVE_END_BEARING');
   const [authUser, setAuthUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -386,20 +391,27 @@ export default function App() {
   }
 
   if (!authUser) {
+    const turnstileSiteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY || '';
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F2EBDD] p-4">
         <div className="skeuo-card w-full max-w-md rounded-2xl p-7 space-y-5">
-          <div className="flex items-center gap-3.5">
-            <img src="/nexustwin-logo.svg" alt="NexusTwin AI" className="h-12 w-12 rounded-xl shadow" />
-            <div>
-              <h1 className="font-display text-xl font-bold text-[#33271F]">NexusTwin AI</h1>
-              <p className="text-xs font-medium text-[#897D70]">Industrial Digital Twin • Team AuraTech</p>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5">
+              <img src="/nexustwin-logo.svg" alt="NexusTwin AI" className="h-12 w-12 rounded-xl shadow" />
+              <div>
+                <h1 className="font-display text-xl font-bold text-[#33271F]">NexusTwin AI</h1>
+                <p className="text-xs font-medium text-[#897D70]">Industrial Digital Twin • Team AuraTech</p>
+              </div>
             </div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#D8C9B4] bg-[#FFF9EE] px-2.5 py-1 text-[10px] font-bold text-[#4E6E52]">
+              <ShieldCheck className="h-3.5 w-3.5" /> Supabase + CF
+            </span>
           </div>
 
           <div className="flex gap-1.5 rounded-xl p-1 skeuo-panel-inset text-xs">
             <button
-              onClick={() => { setAuthMode('login'); setLoginError(''); }}
+              type="button"
+              onClick={() => { setAuthMode('login'); setLoginError(''); setAuthNotice(''); }}
               className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
                 authMode === 'login' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
               }`}
@@ -407,40 +419,43 @@ export default function App() {
               Sign In
             </button>
             <button
-              onClick={() => { setAuthMode('register'); setLoginError(''); }}
+              type="button"
+              onClick={() => { setAuthMode('register'); setLoginError(''); setAuthNotice(''); }}
               className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
                 authMode === 'register' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
               }`}
             >
-              Register (Viewer)
+              Create Account
             </button>
           </div>
 
-          {import.meta.env.DEV && authMode === 'login' && (
-            <div className="skeuo-panel-inset rounded-xl p-2.5 text-[11px] text-[#50382C] flex items-center justify-between">
-              <span>Dev Demo: <code className="font-semibold">admin@nexustwin.ai</code> / <code className="font-semibold">admin123</code></span>
-              <button
-                type="button"
-                onClick={() => setLoginForm({ name: '', email: 'admin@nexustwin.ai', password: 'admin123' })}
-                className="font-bold text-[#9F742E] hover:underline"
-              >
-                Fill
-              </button>
-            </div>
-          )}
-
           {loginError && (
             <div className="rounded-xl bg-[#A64B3B]/15 border border-[#A64B3B]/40 px-3 py-2 text-xs font-medium text-[#A64B3B]">{loginError}</div>
+          )}
+
+          {authNotice && (
+            <div className="rounded-xl bg-[#4E6E52]/15 border border-[#4E6E52]/40 px-3 py-2 text-xs font-medium text-[#4E6E52]">{authNotice}</div>
           )}
 
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               setLoginError('');
+              setAuthNotice('');
+              if (turnstileSiteKey && !turnstileToken) {
+                setLoginError('Please complete the Cloudflare Turnstile verification first.');
+                return;
+              }
+              setAuthSubmitting(true);
               try {
                 const res = authMode === 'login'
-                  ? await api.login(loginForm.email, loginForm.password)
-                  : await api.register(loginForm.name, loginForm.email, loginForm.password);
+                  ? await api.login(loginForm.email, loginForm.password, turnstileToken)
+                  : await api.register(loginForm.name, loginForm.email, loginForm.password, turnstileToken);
+                if (res?.requiresEmailConfirmation) {
+                  setAuthNotice(`Account created for ${res.email}. Check your inbox to confirm your email, then sign in.`);
+                  setAuthMode('login');
+                  return;
+                }
                 setAuthUser(res.user);
                 loadInitialData(res.user?.role);
                 if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(res.user?.role)) {
@@ -448,6 +463,8 @@ export default function App() {
                 }
               } catch (err) {
                 setLoginError(err.message);
+              } finally {
+                setAuthSubmitting(false);
               }
             }}
             className="space-y-3"
@@ -464,24 +481,58 @@ export default function App() {
             )}
             <input
               type="email"
-              placeholder="Email Address"
+              placeholder="Work Email Address"
               value={loginForm.email}
               onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
               className="skeuo-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               required
             />
-            <input
-              type="password"
-              placeholder="Password (min 6 chars)"
-              value={loginForm.password}
-              onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
-              className="skeuo-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-              required
-            />
-            <button type="submit" className="skeuo-btn-primary w-full rounded-xl py-2.5 text-sm font-bold">
-              {authMode === 'login' ? 'Authenticate Session' : 'Create Viewer Account'}
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                placeholder="Password (min 6 chars)"
+                minLength={6}
+                value={loginForm.password}
+                onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+                className="skeuo-input w-full rounded-xl px-3.5 py-2.5 pr-10 text-sm"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#897D70] hover:text-[#33271F]"
+                aria-label="Toggle password visibility"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+
+            {turnstileSiteKey && (
+              <TurnstileWidget
+                siteKey={turnstileSiteKey}
+                action={authMode}
+                onVerify={(tok) => setTurnstileToken(tok)}
+                onExpire={() => setTurnstileToken('')}
+                onError={() => setTurnstileToken('')}
+              />
+            )}
+
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="skeuo-btn-primary w-full rounded-xl py-2.5 text-sm font-bold disabled:opacity-60"
+            >
+              {authSubmitting
+                ? 'Verifying...'
+                : authMode === 'login'
+                  ? 'Sign In to NexusTwin'
+                  : 'Create NexusTwin Account'}
             </button>
           </form>
+
+          <p className="text-center text-[11px] text-[#897D70]">
+            Protected by Cloudflare Turnstile • Authenticated &amp; persisted via Supabase Postgres
+          </p>
         </div>
       </div>
     );

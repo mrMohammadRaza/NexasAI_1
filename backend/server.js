@@ -20,6 +20,7 @@ const {
   sanitizeInput,
   issueTokens,
   verifyAccessToken,
+  verifyAnyToken,
   rotateRefreshToken,
   revokeSession,
   requireAuth,
@@ -27,6 +28,12 @@ const {
   sanitizeUser,
   recordAudit
 } = require('./middleware/security');
+const {
+  isSupabaseConfigured,
+  getUserClient,
+  verifyTurnstileToken,
+  logSupabaseAuthEvent
+} = require('./supabaseClient');
 
 const app = express();
 const server = http.createServer(app);
@@ -253,13 +260,81 @@ app.post('/api/auth/refresh', (req, res) => {
   }
 });
 
-app.post('/api/auth/logout', requireAuth, (req, res) => {
+app.post('/api/auth/logout', requireAuth, async (req, res) => {
+  if (req.user.provider === 'supabase') {
+    await logSupabaseAuthEvent({
+      token: req.token,
+      userId: req.user.id,
+      email: req.user.email,
+      eventType: 'LOGOUT',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      turnstileVerified: true
+    });
+  }
   revokeSession(req.token, req.body?.refreshToken, req.user.id);
   recordAudit(getDb(), saveDb, req.user, 'USER_LOGOUT', req.user.email);
   res.json({ success: true });
 });
 
+app.post('/api/auth/turnstile-verify', async (req, res) => {
+  const { turnstileToken } = req.body || {};
+  const remoteip = req.headers['cf-connecting-ip'] || req.ip;
+  const result = await verifyTurnstileToken(turnstileToken, remoteip);
+  if (!result.success) {
+    return res.status(400).json({
+      success: false,
+      error: 'Cloudflare Turnstile verification failed',
+      codes: result['error-codes'] || []
+    });
+  }
+  res.json({ success: true, hostname: result.hostname || null });
+});
+
+app.post('/api/auth/supabase-session', requireAuth, async (req, res) => {
+  const { eventType = 'LOGIN_SUCCESS', turnstileToken } = req.body || {};
+  const remoteip = req.headers['cf-connecting-ip'] || req.ip;
+  let turnstileVerified = false;
+  if (turnstileToken) {
+    const check = await verifyTurnstileToken(turnstileToken, remoteip);
+    if (!check.success) {
+      return res.status(400).json({ error: 'Cloudflare Turnstile verification failed' });
+    }
+    turnstileVerified = true;
+  }
+  const normalizedEvent = ['LOGIN_SUCCESS', 'REGISTER', 'LOGOUT'].includes(eventType) ? eventType : 'LOGIN_SUCCESS';
+  await logSupabaseAuthEvent({
+    token: req.token,
+    userId: req.user.id,
+    email: req.user.email,
+    eventType: normalizedEvent,
+    ipAddress: remoteip,
+    userAgent: req.headers['user-agent'],
+    turnstileVerified
+  });
+  recordAudit(getDb(), saveDb, req.user, `SUPABASE_${normalizedEvent}`, req.user.email);
+  res.json({ ok: true, user: req.user, turnstileVerified });
+});
+
+app.get('/api/auth/login-history', requireAuth, async (req, res) => {
+  if (!isSupabaseConfigured() || req.user.provider !== 'supabase') {
+    return res.json([]);
+  }
+  const userClient = getUserClient(req.token);
+  if (!userClient) return res.json([]);
+  const { data, error } = await userClient
+    .from('login_logs')
+    .select('id, email, event_type, ip_address, turnstile_verified, created_at')
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data || []);
+});
+
 app.get('/api/auth/me', requireAuth, (req, res) => {
+  if (req.user.provider === 'supabase') {
+    return res.json({ user: req.user });
+  }
   const db = getDb();
   const user = db.users.find((u) => u.id === req.user.id);
   res.json({ user: user ? sanitizeUser(user) : req.user });
@@ -1033,13 +1108,13 @@ if (!process.env.VERCEL) {
   }, 1000);
 }
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   const token = socket.handshake?.auth?.token;
   if (!token) {
     return next(new Error('Socket authentication required'));
   }
   try {
-    const decoded = verifyAccessToken(token);
+    const decoded = await verifyAnyToken(token);
     if (!decoded) return next(new Error('Invalid or revoked socket token'));
     socket.user = decoded;
     next();

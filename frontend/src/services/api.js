@@ -1,4 +1,5 @@
 import { io } from 'socket.io-client';
+import { supabase, isSupabaseEnabled } from './supabase';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 const WS_URL = import.meta.env.VITE_WS_URL || '/';
@@ -65,14 +66,61 @@ async function request(path, options = {}, retried = false) {
 }
 
 export const api = {
-  login: async (email, password) => {
+  login: async (email, password, turnstileToken) => {
+    if (turnstileToken) {
+      await request('/auth/turnstile-verify', {
+        method: 'POST',
+        body: JSON.stringify({ turnstileToken })
+      });
+    }
+    if (isSupabaseEnabled && supabase) {
+      const { data: authData, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) throw new Error(error.message);
+      const token = authData.session?.access_token;
+      const refreshToken = authData.session?.refresh_token;
+      if (token) localStorage.setItem('nexustwin_token', token);
+      if (refreshToken) localStorage.setItem('nexustwin_refresh_token', refreshToken);
+      connectSocket(token);
+      const sessionRes = await request('/auth/supabase-session', {
+        method: 'POST',
+        body: JSON.stringify({ eventType: 'LOGIN_SUCCESS', turnstileToken })
+      });
+      return { token, refreshToken, user: sessionRes.user };
+    }
     const data = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
     localStorage.setItem('nexustwin_token', data.token);
     localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
     connectSocket(data.token);
     return data;
   },
-  register: async (name, email, password) => {
+  register: async (name, email, password, turnstileToken) => {
+    if (turnstileToken) {
+      await request('/auth/turnstile-verify', {
+        method: 'POST',
+        body: JSON.stringify({ turnstileToken })
+      });
+    }
+    if (isSupabaseEnabled && supabase) {
+      const { data: authData, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: { data: { name } }
+      });
+      if (error) throw new Error(error.message);
+      if (!authData.session) {
+        return { requiresEmailConfirmation: true, email };
+      }
+      const token = authData.session.access_token;
+      const refreshToken = authData.session.refresh_token;
+      localStorage.setItem('nexustwin_token', token);
+      if (refreshToken) localStorage.setItem('nexustwin_refresh_token', refreshToken);
+      connectSocket(token);
+      const sessionRes = await request('/auth/supabase-session', {
+        method: 'POST',
+        body: JSON.stringify({ eventType: 'REGISTER', turnstileToken })
+      });
+      return { token, refreshToken, user: sessionRes.user };
+    }
     const data = await request('/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password }) });
     localStorage.setItem('nexustwin_token', data.token);
     localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
@@ -83,12 +131,16 @@ export const api = {
     const refreshToken = localStorage.getItem('nexustwin_refresh_token');
     try {
       await request('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) });
+      if (isSupabaseEnabled && supabase) {
+        await supabase.auth.signOut().catch(() => {});
+      }
     } finally {
       localStorage.removeItem('nexustwin_token');
       localStorage.removeItem('nexustwin_refresh_token');
       disconnectSocket();
     }
   },
+  getLoginHistory: () => request('/auth/login-history'),
   getMe: () => request('/auth/me'),
   getHealth: () => request('/health'),
   getMachines: () => request('/machines'),
