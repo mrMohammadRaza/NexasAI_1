@@ -155,35 +155,38 @@ export default function App() {
       setAuthLoading(false);
     }
 
-    socket.on('connect', () => { setWsConnected(true); setSyncError(false); });
-    socket.on('disconnect', () => setWsConnected(false));
-
-    socket.on('telemetry', (pkt) => {
-      setTelemetryMap((prev) => ({ ...prev, [pkt.machineId]: pkt }));
-      const timeLabel = new Date(pkt.timestamp).toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+    const handleSocketConnect = () => { setWsConnected(true); setSyncError(false); };
+    const handleSocketDisconnect = () => setWsConnected(false);
+    const handleTelemetry = (pkt) => {
+      if (!pkt?.machineId) return;
+      const timestamp = pkt.timestamp || new Date().toISOString();
+      const timeLabel = new Date(timestamp).toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+      setTelemetryMap((prev) => ({ ...prev, [pkt.machineId]: { ...pkt, timestamp } }));
       setHistoryMap((prev) => {
         const list = prev[pkt.machineId] || [];
-        return {
-          ...prev,
-          [pkt.machineId]: [...list.slice(-29), { ...pkt, time: timeLabel }]
-        };
+        if (list.some((item) => item.timestamp === timestamp)) return prev;
+        return { ...prev, [pkt.machineId]: [...list.slice(-29), { ...pkt, timestamp, time: timeLabel }] };
       });
-    });
-
-    socket.on('machine_updated', (updated) => {
+    };
+    const handleMachineUpdated = (updated) => {
       setMachines((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
-    });
+    };
+    const handleNewAlert = (alert) => {
+      setAlerts((prev) => prev.some((item) => item.id === alert.id) ? prev : [alert, ...prev].slice(0, 50));
+    };
 
-    socket.on('new_alert', (alert) => {
-      setAlerts((prev) => [alert, ...prev].slice(0, 50));
-    });
+    socket.on('connect', handleSocketConnect);
+    socket.on('disconnect', handleSocketDisconnect);
+    socket.on('telemetry', handleTelemetry);
+    socket.on('machine_updated', handleMachineUpdated);
+    socket.on('new_alert', handleNewAlert);
 
     return () => {
-      socket.off('connect');
-      socket.off('disconnect');
-      socket.off('telemetry');
-      socket.off('machine_updated');
-      socket.off('new_alert');
+      socket.off('connect', handleSocketConnect);
+      socket.off('disconnect', handleSocketDisconnect);
+      socket.off('telemetry', handleTelemetry);
+      socket.off('machine_updated', handleMachineUpdated);
+      socket.off('new_alert', handleNewAlert);
     };
   }, []);
 
@@ -196,14 +199,16 @@ export default function App() {
         setMachines(list);
         setSyncError(false);
         const nextTelemetry = {};
-        const timeLabel = new Date().toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
         setHistoryMap((prev) => {
           const updatedHistory = { ...prev };
           list.forEach((m) => {
             if (m.latest) {
-              nextTelemetry[m.id] = m.latest;
+              const timestamp = m.latest.timestamp || new Date().toISOString();
+              nextTelemetry[m.id] = { ...m.latest, timestamp };
               const arr = updatedHistory[m.id] || [];
-              updatedHistory[m.id] = [...arr.slice(-29), { ...m.latest, time: timeLabel }];
+              if (arr.some((item) => item.timestamp === timestamp)) return;
+              const timeLabel = new Date(timestamp).toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+              updatedHistory[m.id] = [...arr.slice(-29), { ...m.latest, timestamp, time: timeLabel }];
             }
           });
           return updatedHistory;
