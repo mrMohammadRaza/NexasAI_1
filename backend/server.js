@@ -4,9 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const cors = require('cors');
+const cookieParser = require('cookie-parser');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
-const bcrypt = require('bcryptjs');
 const mqtt = require('mqtt');
 const mongoose = require('mongoose');
 const { Server } = require('socket.io');
@@ -16,24 +16,34 @@ const { generateTelemetryTick, runWhatIfSimulation, classifyISO10816 } = require
 const models = require('./models');
 const { createMqttMessageProcessor } = require('./mqttHandler');
 const {
+  SESSION_COOKIE_NAME,
   ROLES,
+  validateSecurityConfig,
+  signSessionId,
+  getCookieOptions,
   sanitizeInput,
-  issueTokens,
-  verifyAccessToken,
-  verifyAnyToken,
-  rotateRefreshToken,
-  revokeSession,
+  verifySocketSession,
   requireAuth,
   requireRole,
   sanitizeUser,
   recordAudit
 } = require('./middleware/security');
+const { createCloudflareAccessVerifier } = require('./middleware/cloudflareAccess');
 const {
-  isSupabaseConfigured,
-  getUserClient,
-  verifyTurnstileToken,
-  logSupabaseAuthEvent
-} = require('./supabaseClient');
+  findUserByEmail,
+  listUsers,
+  createViewerUser,
+  updateUserLoginMeta,
+  updateUserRole,
+  updateUserStatus,
+  createSession,
+  revokeSessionById,
+  recordLoginEvent,
+  getLoginHistory
+} = require('./sessionStore');
+
+// Fail fast in production if required security/Cloudflare config is missing
+validateSecurityConfig();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -54,11 +64,12 @@ const corsOriginValidator = (origin, callback) => {
 };
 
 const io = new Server(server, {
-  cors: { origin: corsOriginValidator, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }
+  cors: { origin: corsOriginValidator, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], credentials: true }
 });
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors({ origin: corsOriginValidator, credentials: true }));
+app.use(cookieParser());
 app.use(express.json({ limit: '2mb' }));
 app.use(sanitizeInput);
 
@@ -211,152 +222,129 @@ if (!process.env.VERCEL) {
   connectMqtt(getDb().settings.mqttBrokerUrl);
 }
 
-// ─── Auth Routes (Register, Login, Refresh, Logout, Me) ──────────────────────
-app.post('/api/auth/register', (req, res) => {
-  const { name, email, password } = req.body || {};
-  if (!name || !email || !password || String(password).length < 6) {
-    return res.status(400).json({ error: 'Name, valid email, and password (min 6 chars) are required' });
-  }
-  const db = getDb();
-  if (db.users.some((u) => u.email.toLowerCase() === String(email).toLowerCase())) {
-    return res.status(409).json({ error: 'User with this email already exists' });
-  }
-  // Public registration strictly assigns Viewer role only (no privilege escalation)
-  const user = {
-    id: `usr-${Date.now().toString().slice(-5)}`,
-    name: String(name).trim(),
-    email: String(email).toLowerCase().trim(),
-    passwordHash: bcrypt.hashSync(String(password), 10),
-    role: 'Viewer'
-  };
-  db.users.push(user);
-  recordAudit(db, saveDb, user, 'USER_REGISTER', user.email, 'Role: Viewer');
-  const tokens = issueTokens(user);
-  res.status(201).json({ ...tokens, user: sanitizeUser(user) });
+// ─── Cloudflare Zero Trust Access Auth Routes ─────────────────────────────────
+const cfAccess = createCloudflareAccessVerifier();
+app.locals.cfAccess = cfAccess;
+
+app.get('/api/auth/config', (req, res) => {
+  res.json({
+    provider: 'cloudflare-access',
+    cloudflareAccessUrl: process.env.VITE_CLOUDFLARE_ACCESS_URL || process.env.CF_ACCESS_APP_URL || '',
+    configured: Boolean(cfAccess.teamDomain && cfAccess.audience),
+    autoProvisionViewer: process.env.ALLOW_AUTO_PROVISION_VIEWER === 'true'
+  });
 });
 
-app.post('/api/auth/login', (req, res) => {
-  const { email, password } = req.body || {};
-  if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
-  const db = getDb();
-  const user = db.users.find((u) => u.email === String(email).toLowerCase().trim());
-  if (!user || !bcrypt.compareSync(String(password), user.passwordHash)) {
-    return res.status(401).json({ error: 'Invalid credentials' });
-  }
-  const tokens = issueTokens(user);
-  recordAudit(db, saveDb, user, 'USER_LOGIN', user.email);
-  res.json({ ...tokens, user: sanitizeUser(user) });
-});
-
-app.post('/api/auth/refresh', (req, res) => {
-  const { refreshToken } = req.body || {};
-  if (!refreshToken) return res.status(400).json({ error: 'refreshToken required' });
+app.post('/api/auth/session', cfAccess.middleware, async (req, res) => {
   try {
-    const db = getDb();
-    const rotated = rotateRefreshToken(refreshToken, (id) => db.users.find((u) => u.id === id));
-    if (!rotated) return res.status(401).json({ error: 'Invalid, expired, or rotated refresh token' });
-    res.json({ token: rotated.token, refreshToken: rotated.refreshToken, user: sanitizeUser(rotated.user) });
-  } catch {
-    res.status(401).json({ error: 'Expired or invalid refresh token' });
+    const identity = req.cfIdentity;
+    const remoteip = req.headers['cf-connecting-ip'] || req.ip;
+    const userAgent = req.headers['user-agent'] || null;
+    const autoProvision = process.env.ALLOW_AUTO_PROVISION_VIEWER === 'true';
+
+    let user = await findUserByEmail(identity.email);
+    let eventType = 'LOGIN_SUCCESS';
+
+    if (!user) {
+      if (!autoProvision) {
+        await recordLoginEvent({
+          email: identity.email,
+          eventType: 'LOGIN_DENIED',
+          ipAddress: remoteip,
+          userAgent
+        });
+        return res.status(403).json({ error: 'User is not authorized to access NexusTwin AI.' });
+      }
+      user = await createViewerUser({
+        email: identity.email,
+        cloudflareSubject: identity.cloudflareSubject
+      });
+      eventType = 'PROVISIONED';
+    } else if (user.isActive === false) {
+      await recordLoginEvent({
+        userId: user.id,
+        email: identity.email,
+        eventType: 'LOGIN_DENIED',
+        ipAddress: remoteip,
+        userAgent
+      });
+      return res.status(403).json({ error: 'Application user account disabled.' });
+    } else {
+      user = (await updateUserLoginMeta(user.id, { cloudflareSubject: identity.cloudflareSubject })) || user;
+    }
+
+    // Always issue a fresh session ID & CSRF token to prevent session fixation
+    const session = await createSession({ user });
+    const signedCookie = signSessionId(session.sid);
+    res.cookie(SESSION_COOKIE_NAME, signedCookie, getCookieOptions());
+
+    await recordLoginEvent({
+      userId: user.id,
+      email: user.email,
+      eventType,
+      ipAddress: remoteip,
+      userAgent
+    });
+    recordAudit(getDb(), saveDb, user, `CF_ACCESS_${eventType}`, user.email);
+
+    res.json({
+      user: sanitizeUser(user),
+      csrfToken: session.csrfToken
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    res.status(status).json({ error: err.message || 'Failed to establish session.' });
   }
 });
 
 app.post('/api/auth/logout', requireAuth, async (req, res) => {
-  if (req.user.provider === 'supabase') {
-    await logSupabaseAuthEvent({
-      token: req.token,
-      userId: req.user.id,
-      email: req.user.email,
-      eventType: 'LOGOUT',
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-      turnstileVerified: true
-    });
-  }
-  revokeSession(req.token, req.body?.refreshToken, req.user.id);
+  await revokeSessionById(req.session?.sid);
+  res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions(0));
+  await recordLoginEvent({
+    userId: req.user.id,
+    email: req.user.email,
+    eventType: 'LOGOUT',
+    ipAddress: req.headers['cf-connecting-ip'] || req.ip,
+    userAgent: req.headers['user-agent'] || null
+  });
   recordAudit(getDb(), saveDb, req.user, 'USER_LOGOUT', req.user.email);
   res.json({ success: true });
 });
 
-app.post('/api/auth/turnstile-verify', async (req, res) => {
-  const { turnstileToken } = req.body || {};
-  const remoteip = req.headers['cf-connecting-ip'] || req.ip;
-  const result = await verifyTurnstileToken(turnstileToken, remoteip);
-  if (!result.success) {
-    return res.status(400).json({
-      success: false,
-      error: 'Cloudflare Turnstile verification failed',
-      codes: result['error-codes'] || []
-    });
-  }
-  res.json({ success: true, hostname: result.hostname || null });
-});
-
-app.post('/api/auth/supabase-session', requireAuth, async (req, res) => {
-  const { eventType = 'LOGIN_SUCCESS', turnstileToken } = req.body || {};
-  const remoteip = req.headers['cf-connecting-ip'] || req.ip;
-  let turnstileVerified = false;
-  if (turnstileToken) {
-    const check = await verifyTurnstileToken(turnstileToken, remoteip);
-    if (!check.success) {
-      return res.status(400).json({ error: 'Cloudflare Turnstile verification failed' });
-    }
-    turnstileVerified = true;
-  }
-  const normalizedEvent = ['LOGIN_SUCCESS', 'REGISTER', 'LOGOUT'].includes(eventType) ? eventType : 'LOGIN_SUCCESS';
-  await logSupabaseAuthEvent({
-    token: req.token,
-    userId: req.user.id,
-    email: req.user.email,
-    eventType: normalizedEvent,
-    ipAddress: remoteip,
-    userAgent: req.headers['user-agent'],
-    turnstileVerified
-  });
-  recordAudit(getDb(), saveDb, req.user, `SUPABASE_${normalizedEvent}`, req.user.email);
-  res.json({ ok: true, user: req.user, turnstileVerified });
-});
-
 app.get('/api/auth/login-history', requireAuth, async (req, res) => {
-  if (!isSupabaseConfigured() || req.user.provider !== 'supabase') {
-    return res.json([]);
-  }
-  const userClient = getUserClient(req.token);
-  if (!userClient) return res.json([]);
-  const { data, error } = await userClient
-    .from('login_logs')
-    .select('id, email, event_type, ip_address, turnstile_verified, created_at')
-    .order('created_at', { ascending: false })
-    .limit(20);
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data || []);
+  const isAdmin = req.user.role === 'Admin' || req.user.role === 'Super Admin';
+  const rows = await getLoginHistory({ userId: req.user.id, isAdmin, limit: 30 });
+  res.json(rows);
 });
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  if (req.user.provider === 'supabase') {
-    return res.json({ user: req.user });
-  }
-  const db = getDb();
-  const user = db.users.find((u) => u.id === req.user.id);
-  res.json({ user: user ? sanitizeUser(user) : req.user });
+  res.json({ user: req.user, csrfToken: req.csrfToken });
 });
 
 // ─── Admin User & Role Management ─────────────────────────────────────────────
-app.get('/api/users', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
-  res.json(getDb().users.map(sanitizeUser));
+app.get('/api/users', requireAuth, requireRole('Admin', 'Super Admin'), async (req, res) => {
+  const users = await listUsers();
+  res.json(users.map(sanitizeUser));
 });
 
-app.patch('/api/users/:id/role', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
+app.patch('/api/users/:id/role', requireAuth, requireRole('Admin', 'Super Admin'), async (req, res) => {
   const { role } = req.body || {};
   if (!ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role' });
   if (role === 'Super Admin' && req.user.role !== 'Super Admin') {
     return res.status(403).json({ error: 'Only Super Admin can assign Super Admin role' });
   }
-  const db = getDb();
-  const target = db.users.find((u) => u.id === req.params.id);
+  const target = await updateUserRole(req.params.id, role);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  target.role = role;
-  recordAudit(db, saveDb, req.user, 'USER_ROLE_CHANGE', target.email, `New role: ${role}`);
+  recordAudit(getDb(), saveDb, req.user, 'USER_ROLE_CHANGE', target.email, `New role: ${role}`);
+  res.json(sanitizeUser(target));
+});
+
+app.patch('/api/users/:id/status', requireAuth, requireRole('Admin', 'Super Admin'), async (req, res) => {
+  const { isActive } = req.body || {};
+  if (typeof isActive !== 'boolean') return res.status(400).json({ error: 'isActive boolean is required' });
+  const target = await updateUserStatus(req.params.id, isActive);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  recordAudit(getDb(), saveDb, req.user, 'USER_STATUS_CHANGE', target.email, `isActive: ${isActive}`);
   res.json(sanitizeUser(target));
 });
 
@@ -1110,17 +1098,16 @@ if (!process.env.VERCEL) {
 }
 
 io.use(async (socket, next) => {
-  const token = socket.handshake?.auth?.token;
-  if (!token) {
-    return next(new Error('Socket authentication required'));
-  }
   try {
-    const decoded = await verifyAnyToken(token);
-    if (!decoded) return next(new Error('Invalid or revoked socket token'));
-    socket.user = decoded;
+    const resolved = await verifySocketSession(socket.handshake?.headers?.cookie);
+    if (!resolved) {
+      return next(new Error('Application session expired or required'));
+    }
+    socket.user = resolved.user;
+    socket.sessionId = resolved.session.sid;
     next();
   } catch {
-    next(new Error('Invalid or expired socket token'));
+    next(new Error('Invalid or expired socket session'));
   }
 });
 
