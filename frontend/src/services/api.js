@@ -61,12 +61,12 @@ async function tryRefresh() {
 async function request(path, options = {}, retried = false) {
   const token = localStorage.getItem('nexustwin_token');
   const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {})
-    },
-    ...options
+    }
   });
 
   if (res.status === 401 && !retried && !path.startsWith('/auth/')) {
