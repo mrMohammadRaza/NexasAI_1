@@ -21,9 +21,11 @@ Set these environment variables in the **backend Vercel service/project**:
 - `TURNSTILE_SECRET_KEY` — only if Cloudflare Turnstile is enabled
 
 Set these variables in the **frontend Vercel service/project**:
-- `VITE_SUPABASE_URL` — the same Supabase project URL
-- `VITE_SUPABASE_ANON_KEY` — the same Supabase publishable/anon key
+- `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` when configuring manually; or
+- use the Supabase Vercel integration variables `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` (the frontend now supports these names directly)
 - `VITE_TURNSTILE_SITE_KEY` — only if Cloudflare Turnstile is enabled
+
+The Supabase integration's public `SUPABASE_PUBLISHABLE_KEY` is also supported by the Vite frontend. Never expose `SUPABASE_SECRET_KEY` or `SUPABASE_SERVICE_ROLE_KEY) to browser code.
 
 After saving variables, redeploy **both** frontend and backend services. Vite variables are embedded at build time, so changing frontend variables without rebuilding will not update the deployed app.
 
