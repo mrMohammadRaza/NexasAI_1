@@ -85,6 +85,7 @@ async function request(path, options = {}, retried = false) {
 export const api = {
   login: async (email, password, turnstileToken) => {
     if (isSupabaseEnabled && supabase) {
+      if (turnstileToken) await request('/auth/turnstile-verify', { method: 'POST', body: JSON.stringify({ turnstileToken }) });
       const { data: authData, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw new Error(error.message);
       const token = authData.session?.access_token;
@@ -94,7 +95,7 @@ export const api = {
         const sessionRes = await request('/auth/supabase-session', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ eventType: 'LOGIN_SUCCESS', turnstileToken })
+          body: JSON.stringify({ eventType: 'LOGIN_SUCCESS' })
         });
         localStorage.setItem('nexustwin_token', token);
         localStorage.setItem('nexustwin_refresh_token', refreshToken);
@@ -119,6 +120,7 @@ export const api = {
   },
   register: async (name, email, password, turnstileToken) => {
     if (isSupabaseEnabled && supabase) {
+      if (turnstileToken) await request('/auth/turnstile-verify', { method: 'POST', body: JSON.stringify({ turnstileToken }) });
       const { data: authData, error } = await supabase.auth.signUp({ email, password, options: { data: { name } } });
       if (error) throw new Error(error.message);
       if (!authData.session) return { requiresEmailConfirmation: true, email };
@@ -129,7 +131,7 @@ export const api = {
         const sessionRes = await request('/auth/supabase-session', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ eventType: 'REGISTER', turnstileToken })
+          body: JSON.stringify({ eventType: 'REGISTER' })
         });
         localStorage.setItem('nexustwin_token', token);
         localStorage.setItem('nexustwin_refresh_token', refreshToken);
