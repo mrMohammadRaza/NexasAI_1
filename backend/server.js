@@ -423,10 +423,10 @@ app.get('/api/wokwi/files', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
+app.post('/api/wokwi/telemetry', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
   const body = req.body || {};
   const db = getDb();
-  const autoSwitchLive = body.autoSwitchLive !== false;
+  const autoSwitchLive = body.autoSwitchLive === true;
 
   // Support either a single JSON payload or newline-delimited Wokwi Serial Monitor output
   let records = [];
@@ -474,28 +474,19 @@ app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
       continue;
     }
 
-    if (!db.devices) db.devices = [];
-    let dev = db.devices.find((d) => d.deviceId === deviceId);
+    const dev = (db.devices || []).find((d) => d.deviceId === deviceId);
     if (!dev) {
-      dev = {
-        deviceId,
-        machineId: body.machineId || 'MTR-004',
-        status: 'ONLINE',
-        lastSeenAt: new Date().toISOString(),
-        connectionQuality: 100
-      };
-      db.devices.push(dev);
+      return res.status(403).json({ error: 'Unregistered Wokwi device. Register the simulator device before sending telemetry.' });
+    }
+    const targetMachineId = body.machineId || rec.machineId || dev.machineId;
+    const machine = db.machines.find((m) => m.id === targetMachineId && m.deviceId === deviceId);
+    if (!machine || dev.machineId !== machine.id) {
+      return res.status(403).json({ error: 'Wokwi device is not registered to the requested machine.' });
     }
     dev.status = 'ONLINE';
     dev.lastSeenAt = new Date().toISOString();
     dev.connectionQuality = 100;
     dev.firmwareVersion = 'wokwi-esp32-v1';
-
-    const targetMachineId = body.machineId || rec.machineId || dev.machineId;
-    const machine = db.machines.find((m) => m.id === targetMachineId || m.deviceId === deviceId);
-    if (!machine) {
-      continue;
-    }
 
     if (autoSwitchLive && machine.mode !== 'LIVE') {
       machine.mode = 'LIVE';
@@ -934,8 +925,10 @@ app.get('/api/reports/summary', requireAuth, (req, res) => {
     totalMachines,
     healthyCount,
     avgHealth,
-    uptimePercent: 99.4,
-    estimatedSavingsInr: 1250000,
+    // These business KPIs are intentionally not estimated until validated historical data exists.
+    uptimePercent: null,
+    estimatedSavingsInr: null,
+    businessKpiStatus: 'INSUFFICIENT_VALIDATED_HISTORICAL_DATA',
     totalAlerts: db.alerts.length,
     openWorkOrders: db.maintenance.filter((m) => m.status !== 'COMPLETED').length
   });
