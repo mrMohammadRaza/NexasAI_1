@@ -11,6 +11,26 @@ Services started:
 - **AI Service (Python FastAPI):** `http://localhost:8000`
 - **MQTT Broker (Eclipse Mosquitto):** `localhost:1883`
 
+## Vercel authentication configuration (required)
+
+The production Vercel deployment uses serverless functions. The in-memory/JSON development authentication store is not persistent across function instances, so **legacy JWT registration/login is disabled in Vercel production**. Configure Supabase Auth before using the production login page.
+
+Set these environment variables in the **backend Vercel service/project**:
+- `SUPABASE_URL` — your Supabase project URL
+- `SUPABASE_ANON_KEY` — your Supabase publishable/anon key
+- `TURNSTILE_SECRET_KEY` — only if Cloudflare Turnstile is enabled
+
+Set these variables in the **frontend Vercel service/project**:
+- `VITE_SUPABASE_URL` — the same Supabase project URL
+- `VITE_SUPABASE_ANON_KEY` — the same Supabase publishable/anon key
+- `VITE_TURNSTILE_SITE_KEY` — only if Cloudflare Turnstile is enabled
+
+After saving variables, redeploy **both** frontend and backend services. Vite variables are embedded at build time, so changing frontend variables without rebuilding will not update the deployed app.
+
+Verify the backend configuration at `GET /api/auth/config`. In production it must return `provider: "supabase"`. If it returns `unconfigured`, the backend Supabase variables are missing. If it returns `supabase` but the browser reports missing frontend variables, configure the frontend variables and rebuild.
+
+For local development, the legacy demo accounts in README are available only when `NODE_ENV` is not `production`. They are not production credentials. Production users must register through Supabase Auth; if email confirmation is enabled, confirm the message before signing in.
+
 ## Option 2: Split Cloud Deployment (Vercel + Render/Railway)
 1. **Backend (Render / Railway / VPS):**
    - Root directory: `backend`
