@@ -52,9 +52,13 @@ NexusTwin-AI/
    uvicorn main:app --reload --port 8000
    ```
 
-## Demo Credentials
+## Local Development Demo Credentials
+These seeded accounts are available only in non-production local development (`NODE_ENV` must not be `production`). They are not production credentials.
+- **Super Admin:** `superadmin@nexustwin.ai` / `super123`
 - **Admin:** `admin@nexustwin.ai` / `admin123`
 - **Reliability Engineer:** `engineer@nexustwin.ai` / `engineer123`
+
+For Vercel production, configure Supabase Auth environment variables for both frontend and backend before using login or registration. Follow [Vercel authentication configuration](docs/deployment/DEPLOYMENT_GUIDE.md#vercel-authentication-configuration-required).
 
 ## Documentation Index
 - [API Reference](docs/api/API_REFERENCE.md)

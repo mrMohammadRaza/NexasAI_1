@@ -106,31 +106,32 @@ export default function App() {
   const [loginError, setLoginError] = useState('');
   const [designs, setDesigns] = useState([]);
 
-  const loadInitialData = async (role) => {
-    const canReadSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
-    try {
-      const [mList, aList, mntList, rep, setData, dsnList] = await Promise.all([
-        api.getMachines(),
-        api.getAlerts(),
-        api.getMaintenance(),
-        api.getReportSummary(),
-        canReadSettings ? api.getSettings().catch(() => null) : Promise.resolve(null),
-        api.getDesigns().catch(() => [])
-      ]);
-      setMachines(mList);
-      setAlerts(aList);
-      setMaintenance(mntList);
-      setReportSummary(rep);
-      setSettings(setData);
-      setDesigns(dsnList);
-      setSyncError(false);
-      if (mList.length && !mList.find((m) => m.id === selectedId)) {
-        setSelectedId(mList[0].id);
-      }
-    } catch (e) {
-      console.error('Init load error:', e);
-      setSyncError(true);
+  const loadInitialData = async (userRole) => {
+    const canReadUserSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(userRole);
+    const results = await Promise.allSettled([
+      api.getMachines(),
+      api.getAlerts(),
+      api.getMaintenance(),
+      api.getReportSummary(),
+      canReadUserSettings ? api.getSettings() : Promise.resolve(null),
+      api.getDesigns()
+    ]);
+
+    const [machinesResult, alertsResult, maintenanceResult, reportsResult, settingsResult, designsResult] = results;
+    if (machinesResult.status === 'fulfilled') {
+      const list = machinesResult.value;
+      setMachines(list);
+      if (list.length && !list.find((machine) => machine.id === selectedId)) setSelectedId(list[0].id);
     }
+    if (alertsResult.status === 'fulfilled') setAlerts(alertsResult.value);
+    if (maintenanceResult.status === 'fulfilled') setMaintenance(maintenanceResult.value);
+    if (reportsResult.status === 'fulfilled') setReportSummary(reportsResult.value);
+    if (settingsResult.status === 'fulfilled') setSettings(settingsResult.value);
+    if (designsResult.status === 'fulfilled') setDesigns(designsResult.value);
+
+    const failures = results.filter((result) => result.status === 'rejected');
+    setSyncError(failures.length > 0);
+    if (failures.length) console.error('Some dashboard modules failed to load:', failures.map((item) => item.reason));
   };
 
   useEffect(() => {
@@ -154,35 +155,38 @@ export default function App() {
       setAuthLoading(false);
     }
 
-    socket.on('connect', () => { setWsConnected(true); setSyncError(false); });
-    socket.on('disconnect', () => setWsConnected(false));
-
-    socket.on('telemetry', (pkt) => {
-      setTelemetryMap((prev) => ({ ...prev, [pkt.machineId]: pkt }));
-      const timeLabel = new Date(pkt.timestamp).toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+    const handleSocketConnect = () => { setWsConnected(true); setSyncError(false); };
+    const handleSocketDisconnect = () => setWsConnected(false);
+    const handleTelemetry = (pkt) => {
+      if (!pkt?.machineId) return;
+      const timestamp = pkt.timestamp || new Date().toISOString();
+      const timeLabel = new Date(timestamp).toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+      setTelemetryMap((prev) => ({ ...prev, [pkt.machineId]: { ...pkt, timestamp } }));
       setHistoryMap((prev) => {
         const list = prev[pkt.machineId] || [];
-        return {
-          ...prev,
-          [pkt.machineId]: [...list.slice(-29), { ...pkt, time: timeLabel }]
-        };
+        if (list.some((item) => item.timestamp === timestamp)) return prev;
+        return { ...prev, [pkt.machineId]: [...list.slice(-29), { ...pkt, timestamp, time: timeLabel }] };
       });
-    });
-
-    socket.on('machine_updated', (updated) => {
+    };
+    const handleMachineUpdated = (updated) => {
       setMachines((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
-    });
+    };
+    const handleNewAlert = (alert) => {
+      setAlerts((prev) => prev.some((item) => item.id === alert.id) ? prev : [alert, ...prev].slice(0, 50));
+    };
 
-    socket.on('new_alert', (alert) => {
-      setAlerts((prev) => [alert, ...prev].slice(0, 50));
-    });
+    socket.on('connect', handleSocketConnect);
+    socket.on('disconnect', handleSocketDisconnect);
+    socket.on('telemetry', handleTelemetry);
+    socket.on('machine_updated', handleMachineUpdated);
+    socket.on('new_alert', handleNewAlert);
 
     return () => {
-      socket.off('connect');
-      socket.off('disconnect');
-      socket.off('telemetry');
-      socket.off('machine_updated');
-      socket.off('new_alert');
+      socket.off('connect', handleSocketConnect);
+      socket.off('disconnect', handleSocketDisconnect);
+      socket.off('telemetry', handleTelemetry);
+      socket.off('machine_updated', handleMachineUpdated);
+      socket.off('new_alert', handleNewAlert);
     };
   }, []);
 
@@ -195,14 +199,16 @@ export default function App() {
         setMachines(list);
         setSyncError(false);
         const nextTelemetry = {};
-        const timeLabel = new Date().toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
         setHistoryMap((prev) => {
           const updatedHistory = { ...prev };
           list.forEach((m) => {
             if (m.latest) {
-              nextTelemetry[m.id] = m.latest;
+              const timestamp = m.latest.timestamp || new Date().toISOString();
+              nextTelemetry[m.id] = { ...m.latest, timestamp };
               const arr = updatedHistory[m.id] || [];
-              updatedHistory[m.id] = [...arr.slice(-29), { ...m.latest, time: timeLabel }];
+              if (arr.some((item) => item.timestamp === timestamp)) return;
+              const timeLabel = new Date(timestamp).toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+              updatedHistory[m.id] = [...arr.slice(-29), { ...m.latest, timestamp, time: timeLabel }];
             }
           });
           return updatedHistory;
@@ -264,6 +270,12 @@ export default function App() {
   };
 
   const unackCount = alerts.filter((a) => !a.acknowledged).length;
+  const role = authUser?.role || 'Viewer';
+  const canManageAssets = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
+  const canDeleteAssets = ['Admin', 'Super Admin'].includes(role);
+  const canChangeSettings = ['Admin', 'Super Admin'].includes(role);
+  const canExportReports = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
+  const canReadSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
 
   const activeNavMeta = (() => {
     for (const g of NAV_GROUPS) {
@@ -309,7 +321,10 @@ export default function App() {
       </div>
 
       <nav className="flex-1 overflow-y-auto space-y-4 pr-1">
-        {NAV_GROUPS.map((grp) => (
+        {NAV_GROUPS.map((grp) => {
+          const visibleItems = grp.items.filter((item) => item.id !== 'settings' || canReadSettings);
+          if (!visibleItems.length) return null;
+          return (
           <div key={grp.group}>
             {!collapsed && (
               <div className="px-2.5 mb-1.5 text-[10px] font-bold tracking-widest text-[#C49A52]/85 uppercase">
@@ -317,7 +332,7 @@ export default function App() {
               </div>
             )}
             <div className="space-y-1">
-              {grp.items.map((item) => {
+              {visibleItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -348,7 +363,8 @@ export default function App() {
               })}
             </div>
           </div>
-        ))}
+          );
+        })}
       </nav>
 
       {/* Bottom User & System Panel */}
@@ -411,7 +427,7 @@ export default function App() {
           <div className="flex gap-1.5 rounded-xl p-1 skeuo-panel-inset text-xs">
             <button
               type="button"
-              onClick={() => { setAuthMode('login'); setLoginError(''); setAuthNotice(''); }}
+              onClick={() => { setAuthMode('login'); setLoginError(''); setAuthNotice(''); setTurnstileToken(''); }}
               className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
                 authMode === 'login' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
               }`}
@@ -420,7 +436,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => { setAuthMode('register'); setLoginError(''); setAuthNotice(''); }}
+              onClick={() => { setAuthMode('register'); setLoginError(''); setAuthNotice(''); setTurnstileToken(''); }}
               className={`flex-1 rounded-lg py-1.5 font-semibold transition ${
                 authMode === 'register' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
               }`}
@@ -656,10 +672,22 @@ export default function App() {
 
                 <button
                   onClick={async () => {
-                    await api.logout();
-                    setAuthUser(null);
-                    setAuthMode('login');
-                    setLoginError('');
+                    try {
+                      await api.logout();
+                    } catch (err) {
+                      setLoginError(err.message || 'Sign-out encountered a network error.');
+                    } finally {
+                      setAuthUser(null);
+                      setAuthMode('login');
+                      setLoginError('');
+                      setTurnstileToken('');
+                      setMachines([]);
+                      setAlerts([]);
+                      setMaintenance([]);
+                      setReportSummary(null);
+                      setSettings(null);
+                      setDesigns([]);
+                    }
                   }}
                   className="skeuo-btn-secondary flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
                   title="Sign Out"
@@ -1006,6 +1034,7 @@ export default function App() {
                 {/* 5. ASSET EXPLORER / FLEET */}
                 {activeTab === 'fleet' && (
                   <div className="space-y-6">
+                    {canManageAssets && (
                     <GlassCard className="p-5">
                       <h3 className="font-display mb-3 text-base font-bold text-[#33271F]">Register New Industrial Asset</h3>
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
@@ -1026,6 +1055,7 @@ export default function App() {
                         </button>
                       </div>
                     </GlassCard>
+                    )}
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                       {machines
@@ -1038,8 +1068,10 @@ export default function App() {
                                 <h4 className="font-display font-bold text-[#33271F] mt-0.5">{m.name}</h4>
                                 <p className="text-xs text-[#897D70]">{m.type} • {m.location}</p>
                               </div>
+                              {canDeleteAssets && (
                               <button
                                 onClick={async () => {
+                                  if (!window.confirm(`Archive/delete asset ${m.name}? This action removes it from the active fleet.`)) return;
                                   await api.deleteMachine(m.id);
                                   setMachines((prev) => prev.filter((x) => x.id !== m.id));
                                 }}
@@ -1048,6 +1080,7 @@ export default function App() {
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
+                              )}
                             </div>
                             <div className="flex items-center justify-between pt-2 border-t border-[#E8DECE] text-xs">
                               <span className={`rounded-full border px-2.5 py-0.5 font-bold ${statusBadgeClass(m.status)}`}>{m.status}</span>
@@ -1239,27 +1272,33 @@ export default function App() {
                 )}
 
                 {/* 9. REPORTS & ANALYTICS */}
-                {activeTab === 'reports' && reportSummary && (
+                {activeTab === 'reports' && (reportSummary ? (
                   <div className="space-y-6">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <h3 className="font-display text-lg font-bold text-[#33271F]">Plant Reliability &amp; Audit Summary</h3>
-                      <button
-                        onClick={async () => {
-                          const token = localStorage.getItem('nexustwin_token');
-                          const res = await fetch('/api/reports/export', { headers: { Authorization: `Bearer ${token}` } });
-                          const csv = await res.text();
-                          const blob = new Blob([csv], { type: 'text/csv' });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = 'nexustwin_audit_report.csv';
-                          a.click();
-                          URL.revokeObjectURL(url);
-                        }}
-                        className="skeuo-btn-primary flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold"
-                      >
-                        <Download className="h-4 w-4" /> Export CSV Audit Report
-                      </button>
+                      {canExportReports && (
+                        <button
+                          onClick={async () => {
+                            const token = localStorage.getItem('nexustwin_token');
+                            const res = await fetch('/api/reports/export', { headers: { Authorization: `Bearer ${token}` } });
+                            if (!res.ok) {
+                              const body = await res.json().catch(() => ({}));
+                              setLoginError(body.error || `Report export failed (HTTP ${res.status}).`);
+                              return;
+                            }
+                            const blob = await res.blob();
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = 'nexustwin_audit_report.csv';
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="skeuo-btn-primary flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold"
+                        >
+                          <Download className="h-4 w-4" /> Export CSV Audit Report
+                        </button>
+                      )}
                     </div>
                     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                       <KpiCard icon={Factory} label="Monitored Assets" value={reportSummary.totalMachines} />
@@ -1268,10 +1307,14 @@ export default function App() {
                       <KpiCard icon={Wrench} label="Open Work Orders" value={reportSummary.openWorkOrders} />
                     </div>
                   </div>
-                )}
+                ) : <GlassCard className="p-6"><p className="text-sm">Report data could not be loaded. Please refresh and try again.</p></GlassCard>)}
 
                 {/* 10. SETTINGS */}
-                {activeTab === 'settings' && settings && (
+                {activeTab === 'settings' && (!canReadSettings ? (
+                  <GlassCard className="max-w-2xl p-6"><p className="text-sm">You do not have permission to view system settings.</p></GlassCard>
+                ) : !settings ? (
+                  <GlassCard className="max-w-2xl p-6"><p className="text-sm">Settings could not be loaded. Please refresh or contact an administrator.</p></GlassCard>
+                ) : (
                   <GlassCard className="max-w-2xl p-6 space-y-4">
                     <h3 className="font-display text-base font-bold text-[#33271F]">Edge MQTT, Database &amp; Sensor Calibration</h3>
                     <div className="space-y-3 text-sm">
@@ -1289,18 +1332,25 @@ export default function App() {
                           <div className="skeuo-panel-inset rounded-xl px-3 py-2 text-sm font-semibold text-[#50382C]">{settings.dbMode}</div>
                         </div>
                       </div>
-                      <button
-                        onClick={async () => {
-                          const updated = await api.updateSettings(settings);
-                          setSettings(updated);
-                        }}
-                        className="skeuo-btn-primary rounded-xl px-4 py-2 text-sm font-bold"
-                      >
-                        Save Configuration
-                      </button>
+                      {canChangeSettings && (
+                        <button
+                          onClick={async () => {
+                            try {
+                              const updated = await api.updateSettings(settings);
+                              setSettings(updated);
+                            } catch (err) {
+                              setLoginError(err.message || 'Could not save system settings.');
+                            }
+                          }}
+                          className="skeuo-btn-primary rounded-xl px-4 py-2 text-sm font-bold"
+                        >
+                          Save Configuration
+                        </button>
+                      )}
+                      {!canChangeSettings && <p className="text-xs text-[#897D70]">Read-only settings access. Contact an administrator to change configuration.</p>}
                     </div>
                   </GlassCard>
-                )}
+                ))}
               </motion.div>
             </AnimatePresence>
 

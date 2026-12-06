@@ -5,7 +5,7 @@ const path = require('path');
 const http = require('http');
 const cors = require('cors');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const bcrypt = require('bcryptjs');
 const mqtt = require('mqtt');
 const mongoose = require('mongoose');
@@ -34,6 +34,7 @@ const {
   verifyTurnstileToken,
   logSupabaseAuthEvent
 } = require('./supabaseClient');
+const { isGeminiConfigured, generateGeminiDiagnostic } = require('./geminiService');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -212,7 +213,30 @@ if (!process.env.VERCEL) {
 }
 
 // ─── Auth Routes (Register, Login, Refresh, Logout, Me) ──────────────────────
-app.post('/api/auth/register', (req, res) => {
+const isServerlessProduction = process.env.VERCEL === '1' || (process.env.NODE_ENV === 'production' && !process.env.VERCEL_DEV);
+function requirePersistentAuth(req, res, next) {
+  if (isServerlessProduction && !isSupabaseConfigured()) {
+    return res.status(503).json({
+      error: 'Authentication is not configured for this deployment. Set SUPABASE_URL and SUPABASE_ANON_KEY on the backend, and VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY on the frontend.'
+    });
+  }
+  if (isServerlessProduction && !req.path.startsWith('/supabase')) {
+    return res.status(503).json({
+      error: 'This serverless deployment requires Supabase authentication. Configure the frontend Supabase URL and public key, then use Supabase login or registration.'
+    });
+  }
+  next();
+}
+app.get('/api/auth/config', (_req, res) => {
+  const backendSupabaseConfigured = isSupabaseConfigured();
+  res.json({
+    provider: isServerlessProduction ? (backendSupabaseConfigured ? 'supabase' : 'unconfigured') : (backendSupabaseConfigured ? 'supabase' : 'legacy'),
+    serverlessProduction: isServerlessProduction,
+    turnstileConfigured: Boolean(process.env.TURNSTILE_SECRET_KEY)
+  });
+});
+
+app.post('/api/auth/register', requirePersistentAuth, (req, res) => {
   const { name, email, password } = req.body || {};
   if (!name || !email || !password || String(password).length < 6) {
     return res.status(400).json({ error: 'Name, valid email, and password (min 6 chars) are required' });
@@ -235,7 +259,7 @@ app.post('/api/auth/register', (req, res) => {
   res.status(201).json({ ...tokens, user: sanitizeUser(user) });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', requirePersistentAuth, (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
   const db = getDb();
@@ -248,7 +272,7 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ ...tokens, user: sanitizeUser(user) });
 });
 
-app.post('/api/auth/refresh', (req, res) => {
+app.post('/api/auth/refresh', requirePersistentAuth, (req, res) => {
   const { refreshToken } = req.body || {};
   if (!refreshToken) return res.status(400).json({ error: 'refreshToken required' });
   try {
@@ -292,7 +316,10 @@ app.post('/api/auth/turnstile-verify', async (req, res) => {
   res.json({ success: true, hostname: result.hostname || null });
 });
 
-app.post('/api/auth/supabase-session', requireAuth, async (req, res) => {
+app.post('/api/auth/supabase-session', (req, res, next) => {
+  if (!isSupabaseConfigured()) return res.status(503).json({ error: 'Supabase authentication is not configured on the backend. Set SUPABASE_URL and SUPABASE_ANON_KEY in the backend deployment.' });
+  next();
+}, requireAuth, async (req, res) => {
   const { eventType = 'LOGIN_SUCCESS', turnstileToken } = req.body || {};
   const remoteip = req.headers['cf-connecting-ip'] || req.ip;
   let turnstileVerified = false;
@@ -368,6 +395,7 @@ app.get('/api/health', (req, res) => {
     mqttConnected,
     authRequired: true,
     aiServiceUrl: process.env.AI_SERVICE_URL || 'http://localhost:8000',
+    geminiConfigured: isGeminiConfigured(),
     machinesCount: getDb().machines.length,
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString()
@@ -423,10 +451,10 @@ app.get('/api/wokwi/files', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
+app.post('/api/wokwi/telemetry', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
   const body = req.body || {};
   const db = getDb();
-  const autoSwitchLive = body.autoSwitchLive !== false;
+  const autoSwitchLive = body.autoSwitchLive === true;
 
   // Support either a single JSON payload or newline-delimited Wokwi Serial Monitor output
   let records = [];
@@ -474,28 +502,19 @@ app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
       continue;
     }
 
-    if (!db.devices) db.devices = [];
-    let dev = db.devices.find((d) => d.deviceId === deviceId);
+    const dev = (db.devices || []).find((d) => d.deviceId === deviceId);
     if (!dev) {
-      dev = {
-        deviceId,
-        machineId: body.machineId || 'MTR-004',
-        status: 'ONLINE',
-        lastSeenAt: new Date().toISOString(),
-        connectionQuality: 100
-      };
-      db.devices.push(dev);
+      return res.status(403).json({ error: 'Unregistered Wokwi device. Register the simulator device before sending telemetry.' });
+    }
+    const targetMachineId = body.machineId || rec.machineId || dev.machineId;
+    const machine = db.machines.find((m) => m.id === targetMachineId && m.deviceId === deviceId);
+    if (!machine || dev.machineId !== machine.id) {
+      return res.status(403).json({ error: 'Wokwi device is not registered to the requested machine.' });
     }
     dev.status = 'ONLINE';
     dev.lastSeenAt = new Date().toISOString();
     dev.connectionQuality = 100;
     dev.firmwareVersion = 'wokwi-esp32-v1';
-
-    const targetMachineId = body.machineId || rec.machineId || dev.machineId;
-    const machine = db.machines.find((m) => m.id === targetMachineId || m.deviceId === deviceId);
-    if (!machine) {
-      continue;
-    }
 
     if (autoSwitchLive && machine.mode !== 'LIVE') {
       machine.mode = 'LIVE';
@@ -863,10 +882,22 @@ app.post('/api/ai/copilot', requireAuth, async (req, res) => {
     recommendation = 'No intervention required. Continue monitoring.';
   }
 
+  const geminiResult = await generateGeminiDiagnostic({
+    question,
+    machine,
+    telemetry: { ...t, sourceType: machine.mode },
+    baselineDiagnosis: diagnosis,
+    baselineRecommendation: recommendation,
+    modelVersion: modelLabel
+  });
+
   res.json({
     machineId: machine.id,
     question: question || 'Run grounded diagnostic analysis',
-    aiServiceUsed: Boolean(aiDiag),
+    aiServiceUsed: Boolean(aiDiag || geminiResult),
+    geminiUsed: Boolean(geminiResult),
+    gemini: geminiResult,
+    aiProvider: geminiResult ? 'gemini' : (aiDiag ? 'isolation-forest' : 'rules-fallback'),
     modelVersion: modelLabel,
     groundedTelemetry: {
       rpm: t.rpm,
@@ -878,8 +909,8 @@ app.post('/api/ai/copilot', requireAuth, async (req, res) => {
       anomalyScore: effectiveScore,
       sourceType: machine.mode
     },
-    diagnosis,
-    recommendation,
+    diagnosis: geminiResult?.diagnosis || diagnosis,
+    recommendation: geminiResult?.recommendation || recommendation,
     standardReference: 'ISO 10816-3 Industrial Rotating Machinery Vibration Severity'
   });
 });
@@ -934,8 +965,10 @@ app.get('/api/reports/summary', requireAuth, (req, res) => {
     totalMachines,
     healthyCount,
     avgHealth,
-    uptimePercent: 99.4,
-    estimatedSavingsInr: 1250000,
+    // These business KPIs are intentionally not estimated until validated historical data exists.
+    uptimePercent: null,
+    estimatedSavingsInr: null,
+    businessKpiStatus: 'INSUFFICIENT_VALIDATED_HISTORICAL_DATA',
     totalAlerts: db.alerts.length,
     openWorkOrders: db.maintenance.filter((m) => m.status !== 'COMPLETED').length
   });

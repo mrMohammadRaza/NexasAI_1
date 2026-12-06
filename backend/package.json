@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node test_integration.js"
+    "test": "node test_mqtt_reliability.js",
+    "test:security": "node test_phase1_security.js",
+    "test:integration": "node test_integration.js",
+    "test:serverless": "node test_serverless_startup.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.120.0",

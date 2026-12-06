@@ -24,6 +24,25 @@ export function disconnectSocket() {
 async function tryRefresh() {
   const refreshToken = localStorage.getItem('nexustwin_refresh_token');
   if (!refreshToken) return null;
+  const authProvider = localStorage.getItem('nexustwin_auth_provider') || (isSupabaseEnabled ? 'supabase' : 'legacy');
+  if (authProvider === 'supabase' && supabase) {
+    const accessToken = localStorage.getItem('nexustwin_token');
+    if (!accessToken) return null;
+    const { data, error } = await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+    const session = data?.session;
+    if (error || !session?.access_token || !session?.refresh_token) {
+      localStorage.removeItem('nexustwin_token');
+      localStorage.removeItem('nexustwin_refresh_token');
+      localStorage.removeItem('nexustwin_auth_provider');
+      disconnectSocket();
+      return null;
+    }
+    localStorage.setItem('nexustwin_token', session.access_token);
+    localStorage.setItem('nexustwin_refresh_token', session.refresh_token);
+    localStorage.setItem('nexustwin_auth_provider', 'supabase');
+    connectSocket(session.access_token);
+    return session.access_token;
+  }
   const res = await fetch(`${API_BASE}/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -32,11 +51,14 @@ async function tryRefresh() {
   if (!res.ok) {
     localStorage.removeItem('nexustwin_token');
     localStorage.removeItem('nexustwin_refresh_token');
+    localStorage.removeItem('nexustwin_auth_provider');
+    disconnectSocket();
     return null;
   }
   const data = await res.json();
   localStorage.setItem('nexustwin_token', data.token);
   localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
+  localStorage.setItem('nexustwin_auth_provider', 'legacy');
   connectSocket(data.token);
   return data.token;
 }
@@ -44,12 +66,12 @@ async function tryRefresh() {
 async function request(path, options = {}, retried = false) {
   const token = localStorage.getItem('nexustwin_token');
   const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {})
-    },
-    ...options
+    }
   });
 
   if (res.status === 401 && !retried && !path.startsWith('/auth/')) {
@@ -67,76 +89,98 @@ async function request(path, options = {}, retried = false) {
 
 export const api = {
   login: async (email, password, turnstileToken) => {
-    if (turnstileToken) {
-      await request('/auth/turnstile-verify', {
-        method: 'POST',
-        body: JSON.stringify({ turnstileToken })
-      });
-    }
-    if (isSupabaseEnabled && supabase) {
+    const authConfig = await request('/auth/config');
+    if (authConfig.provider === 'unconfigured') throw new Error('Authentication is not configured on the server. Ask the project administrator to add the Supabase environment variables in Vercel.');
+    if (authConfig.provider === 'supabase' && (!isSupabaseEnabled || !supabase)) throw new Error('The backend uses Supabase, but the frontend Supabase URL/public key are missing. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to the frontend Vercel project, then redeploy.');
+    if (authConfig.provider === 'supabase' && supabase) {
+      if (turnstileToken) await request('/auth/turnstile-verify', { method: 'POST', body: JSON.stringify({ turnstileToken }) });
       const { data: authData, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw new Error(error.message);
       const token = authData.session?.access_token;
       const refreshToken = authData.session?.refresh_token;
-      if (token) localStorage.setItem('nexustwin_token', token);
-      if (refreshToken) localStorage.setItem('nexustwin_refresh_token', refreshToken);
-      connectSocket(token);
-      const sessionRes = await request('/auth/supabase-session', {
-        method: 'POST',
-        body: JSON.stringify({ eventType: 'LOGIN_SUCCESS', turnstileToken })
-      });
-      return { token, refreshToken, user: sessionRes.user };
+      if (!token || !refreshToken) throw new Error('Supabase did not return a complete session.');
+      try {
+        const sessionRes = await request('/auth/supabase-session', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ eventType: 'LOGIN_SUCCESS' })
+        });
+        localStorage.setItem('nexustwin_token', token);
+        localStorage.setItem('nexustwin_refresh_token', refreshToken);
+        localStorage.setItem('nexustwin_auth_provider', 'supabase');
+        connectSocket(token);
+        return { token, refreshToken, user: sessionRes.user };
+      } catch (err) {
+        await supabase.auth.signOut().catch(() => {});
+        localStorage.removeItem('nexustwin_token');
+        localStorage.removeItem('nexustwin_refresh_token');
+        localStorage.removeItem('nexustwin_auth_provider');
+        disconnectSocket();
+        throw err;
+      }
+    }
+    if (turnstileToken) {
+      await request('/auth/turnstile-verify', { method: 'POST', body: JSON.stringify({ turnstileToken }) });
     }
     const data = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
     localStorage.setItem('nexustwin_token', data.token);
     localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
+    localStorage.setItem('nexustwin_auth_provider', 'legacy');
     connectSocket(data.token);
     return data;
   },
   register: async (name, email, password, turnstileToken) => {
-    if (turnstileToken) {
-      await request('/auth/turnstile-verify', {
-        method: 'POST',
-        body: JSON.stringify({ turnstileToken })
-      });
-    }
-    if (isSupabaseEnabled && supabase) {
-      const { data: authData, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: { data: { name } }
-      });
+    const authConfig = await request('/auth/config');
+    if (authConfig.provider === 'unconfigured') throw new Error('Authentication is not configured on the server. Ask the project administrator to add the Supabase environment variables in Vercel.');
+    if (authConfig.provider === 'supabase' && (!isSupabaseEnabled || !supabase)) throw new Error('The backend uses Supabase, but the frontend Supabase URL/public key are missing. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to the frontend Vercel project, then redeploy.');
+    if (authConfig.provider === 'supabase' && supabase) {
+      if (turnstileToken) await request('/auth/turnstile-verify', { method: 'POST', body: JSON.stringify({ turnstileToken }) });
+      const { data: authData, error } = await supabase.auth.signUp({ email, password, options: { data: { name } } });
       if (error) throw new Error(error.message);
-      if (!authData.session) {
-        return { requiresEmailConfirmation: true, email };
-      }
+      if (!authData.session) return { requiresEmailConfirmation: true, email };
       const token = authData.session.access_token;
       const refreshToken = authData.session.refresh_token;
-      localStorage.setItem('nexustwin_token', token);
-      if (refreshToken) localStorage.setItem('nexustwin_refresh_token', refreshToken);
-      connectSocket(token);
-      const sessionRes = await request('/auth/supabase-session', {
-        method: 'POST',
-        body: JSON.stringify({ eventType: 'REGISTER', turnstileToken })
-      });
-      return { token, refreshToken, user: sessionRes.user };
+      if (!token || !refreshToken) throw new Error('Supabase did not return a complete session.');
+      try {
+        const sessionRes = await request('/auth/supabase-session', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ eventType: 'REGISTER' })
+        });
+        localStorage.setItem('nexustwin_token', token);
+        localStorage.setItem('nexustwin_refresh_token', refreshToken);
+        localStorage.setItem('nexustwin_auth_provider', 'supabase');
+        connectSocket(token);
+        return { token, refreshToken, user: sessionRes.user };
+      } catch (err) {
+        await supabase.auth.signOut().catch(() => {});
+        localStorage.removeItem('nexustwin_token');
+        localStorage.removeItem('nexustwin_refresh_token');
+        localStorage.removeItem('nexustwin_auth_provider');
+        disconnectSocket();
+        throw err;
+      }
+    }
+    if (turnstileToken) {
+      await request('/auth/turnstile-verify', { method: 'POST', body: JSON.stringify({ turnstileToken }) });
     }
     const data = await request('/auth/register', { method: 'POST', body: JSON.stringify({ name, email, password }) });
     localStorage.setItem('nexustwin_token', data.token);
     localStorage.setItem('nexustwin_refresh_token', data.refreshToken);
+    localStorage.setItem('nexustwin_auth_provider', 'legacy');
     connectSocket(data.token);
     return data;
   },
   logout: async () => {
     const refreshToken = localStorage.getItem('nexustwin_refresh_token');
+    const authProvider = localStorage.getItem('nexustwin_auth_provider') || (isSupabaseEnabled ? 'supabase' : 'legacy');
     try {
       await request('/auth/logout', { method: 'POST', body: JSON.stringify({ refreshToken }) });
-      if (isSupabaseEnabled && supabase) {
-        await supabase.auth.signOut().catch(() => {});
-      }
     } finally {
+      if (authProvider === 'supabase' && supabase) await supabase.auth.signOut().catch(() => {});
       localStorage.removeItem('nexustwin_token');
       localStorage.removeItem('nexustwin_refresh_token');
+      localStorage.removeItem('nexustwin_auth_provider');
       disconnectSocket();
     }
   },

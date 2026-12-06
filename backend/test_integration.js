@@ -75,7 +75,7 @@ async function run() {
   console.log('✓ Auth (Register, Login, Refresh, Logout/Revoke) & RBAC (403 on Viewer)');
 
   // 3. Machine Fleet CRUD + LIVE Mode WAITING_FOR_DEVICE check
-  const list = await jsonReq('/machines');
+  const list = await jsonReq('/machines', { headers: adminHeaders });
   assert.equal(list.status, 200);
   assert.ok(list.data.length >= 3);
 
@@ -93,7 +93,7 @@ async function run() {
     headers: adminHeaders,
     body: JSON.stringify({ mode: 'LIVE' })
   });
-  const liveList = await jsonReq('/machines');
+  const liveList = await jsonReq('/machines', { headers: adminHeaders });
   const liveMachine = liveList.data.find((m) => m.id === testId);
   assert.equal(liveMachine.latest.status, 'WAITING_FOR_DEVICE');
   assert.equal(liveMachine.latest.rpm, null);
@@ -115,6 +115,7 @@ async function run() {
 
   const copilot = await jsonReq('/ai/copilot', {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ machineId: testId, question: 'Inspect DRIVE_END_BEARING' })
   });
   assert.equal(copilot.status, 200);
@@ -135,9 +136,9 @@ async function run() {
   console.log('✓ Machine CRUD + LIVE WAITING_FOR_DEVICE + Fault + Copilot + Latched Safeguard + Reset');
 
   // 5. Devices, Historical Telemetry, Audit Logs & What-If
-  const devs = await jsonReq('/devices');
+  const devs = await jsonReq('/devices', { headers: adminHeaders });
   assert.equal(devs.status, 200);
-  const hist = await jsonReq('/telemetry/history?machineId=MTR-001&range=1h');
+  const hist = await jsonReq('/telemetry/history?machineId=MTR-001&range=1h', { headers: adminHeaders });
   assert.equal(hist.status, 200);
   assert.ok(Array.isArray(hist.data.data));
   const audits = await jsonReq('/audit-logs', { headers: adminHeaders });
@@ -146,6 +147,7 @@ async function run() {
 
   const whatIf = await jsonReq('/ai/what-if', {
     method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ loadPercent: 40, ambientTemp: 35, bearingWear: 50 })
   });
   assert.equal(whatIf.status, 200);
@@ -153,20 +155,20 @@ async function run() {
   console.log('✓ Devices, Historical Telemetry, Audit Logs & What-If');
 
   // 6. Alerts, Maintenance, Reports, Settings
-  const alerts = await jsonReq('/alerts');
+  const alerts = await jsonReq('/alerts', { headers: adminHeaders });
   assert.equal(alerts.status, 200);
-  const maint = await jsonReq('/maintenance');
+  const maint = await jsonReq('/maintenance', { headers: adminHeaders });
   assert.equal(maint.status, 200);
-  const rep = await jsonReq('/reports/summary');
+  const rep = await jsonReq('/reports/summary', { headers: adminHeaders });
   assert.equal(rep.status, 200);
-  const csvRes = await fetch(`${BASE}/reports/export`);
+  const csvRes = await fetch(`${BASE}/reports/export`, { headers: adminHeaders });
   assert.equal(csvRes.status, 200);
-  const settings = await jsonReq('/settings');
+  const settings = await jsonReq('/settings', { headers: adminHeaders });
   assert.equal(settings.status, 200);
   console.log('✓ Alerts, Maintenance, Reports (JSON + CSV), Settings');
 
   // 7. Design Studio CRUD + Versioning + Duplicate + Register Twin
-  const designs = await jsonReq('/designs');
+  const designs = await jsonReq('/designs', { headers: adminHeaders });
   assert.equal(designs.status, 200);
   assert.ok(designs.data.length >= 1);
 
