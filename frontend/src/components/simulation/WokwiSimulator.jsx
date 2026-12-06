@@ -57,9 +57,11 @@ export default function WokwiSimulator({ machines = [], selectedMachineId, onMac
   );
 
   const powerW = useMemo(() => Number((currentA * voltageV).toFixed(2)), [currentA, voltageV]);
+  const targetMachine = machines.find((machine) => machine.id === targetMachineId);
+  const targetDeviceId = targetMachine?.deviceId || '';
 
   const jsonPacket = useMemo(() => ({
-    deviceId: 'NTX-MOTOR-01',
+    deviceId: targetDeviceId,
     machineId: targetMachineId,
     state: wokwiState,
     temperatureC: Number(temperatureC.toFixed(2)),
@@ -69,9 +71,13 @@ export default function WokwiSimulator({ machines = [], selectedMachineId, onMac
     powerW,
     rpm: Number(rpm.toFixed(1)),
     faultInjected
-  }), [targetMachineId, wokwiState, temperatureC, vibrationMps2, currentA, voltageV, powerW, rpm, faultInjected]);
+  }), [targetDeviceId, targetMachineId, wokwiState, temperatureC, vibrationMps2, currentA, voltageV, powerW, rpm, faultInjected]);
 
   const pushPacket = async (pkt = jsonPacket) => {
+    if (!pkt.deviceId) {
+      setStreamStatus('Selected machine has no registered device. Register a device before simulation.');
+      return false;
+    }
     try {
       const res = await api.sendWokwiTelemetry({
         ...pkt,
@@ -80,18 +86,26 @@ export default function WokwiSimulator({ machines = [], selectedMachineId, onMac
       });
       setStreamStatus(`Synced ${new Date().toLocaleTimeString()} • ${res.latest?.status || wokwiState}`);
       onMachineSynced?.(targetMachineId);
+      return true;
     } catch (err) {
       setStreamStatus(`Sync error: ${err.message}`);
+      return false;
     }
   };
 
   useEffect(() => {
     if (!streaming) return undefined;
-    pushPacket();
-    const id = setInterval(() => {
-      pushPacket();
-    }, 1000);
-    return () => clearInterval(id);
+    let cancelled = false;
+    let timeoutId;
+    const sendNext = async () => {
+      await pushPacket();
+      if (!cancelled) timeoutId = setTimeout(sendNext, 1000);
+    };
+    sendNext();
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+    };
   }, [streaming, jsonPacket, targetMachineId]);
 
   const handleCopy = async (name) => {
@@ -106,6 +120,7 @@ export default function WokwiSimulator({ machines = [], selectedMachineId, onMac
     if (!serialInput.trim()) return;
     setSerialStatus('Ingesting serial JSON...');
     try {
+      if (!targetDeviceId) throw new Error('Selected machine has no registered device.');
       const res = await api.sendWokwiTelemetry({
         lines: serialInput,
         machineId: targetMachineId,
