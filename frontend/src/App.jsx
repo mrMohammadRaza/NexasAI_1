@@ -266,6 +266,8 @@ export default function App() {
   const unackCount = alerts.filter((a) => !a.acknowledged).length;
   const role = authUser?.role || 'Viewer';
   const canManageAssets = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
+  const canDeleteAssets = ['Admin', 'Super Admin'].includes(role);
+  const canChangeSettings = ['Admin', 'Super Admin'].includes(role);
   const canExportReports = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
   const canReadSettings = ['Admin', 'Super Admin', 'Reliability Engineer'].includes(role);
 
@@ -324,7 +326,7 @@ export default function App() {
               </div>
             )}
             <div className="space-y-1">
-              {grp.items.map((item) => {
+              {visibleItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -1060,9 +1062,10 @@ export default function App() {
                                 <h4 className="font-display font-bold text-[#33271F] mt-0.5">{m.name}</h4>
                                 <p className="text-xs text-[#897D70]">{m.type} • {m.location}</p>
                               </div>
-                              {canManageAssets && (
+                              {canDeleteAssets && (
                               <button
                                 onClick={async () => {
+                                  if (!window.confirm(`Archive/delete asset ${m.name}? This action removes it from the active fleet.`)) return;
                                   await api.deleteMachine(m.id);
                                   setMachines((prev) => prev.filter((x) => x.id !== m.id));
                                 }}
@@ -1323,15 +1326,22 @@ export default function App() {
                           <div className="skeuo-panel-inset rounded-xl px-3 py-2 text-sm font-semibold text-[#50382C]">{settings.dbMode}</div>
                         </div>
                       </div>
-                      <button
-                        onClick={async () => {
-                          const updated = await api.updateSettings(settings);
-                          setSettings(updated);
-                        }}
-                        className="skeuo-btn-primary rounded-xl px-4 py-2 text-sm font-bold"
-                      >
-                        Save Configuration
-                      </button>
+                      {canChangeSettings && (
+                        <button
+                          onClick={async () => {
+                            try {
+                              const updated = await api.updateSettings(settings);
+                              setSettings(updated);
+                            } catch (err) {
+                              setLoginError(err.message || 'Could not save system settings.');
+                            }
+                          }}
+                          className="skeuo-btn-primary rounded-xl px-4 py-2 text-sm font-bold"
+                        >
+                          Save Configuration
+                        </button>
+                      )}
+                      {!canChangeSettings && <p className="text-xs text-[#897D70]">Read-only settings access. Contact an administrator to change configuration.</p>}
                     </div>
                   </GlassCard>
                 ))}
