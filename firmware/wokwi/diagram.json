@@ -1,0 +1,457 @@
+{
+  "version": 1,
+  "author": "NexusTwin AI - AuraTech",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "wokwi-esp32-devkit-v1",
+      "id": "esp",
+      "top": 20,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-mpu6050",
+      "id": "imu",
+      "top": -20,
+      "left": -260,
+      "attrs": {}
+    },
+    {
+      "type": "board-ds18b20",
+      "id": "temp",
+      "top": -10,
+      "left": 250,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "pullup",
+      "top": 90,
+      "left": 340,
+      "rotate": 90,
+      "attrs": {
+        "value": "4700"
+      }
+    },
+    {
+      "type": "wokwi-potentiometer",
+      "id": "currentPot",
+      "top": 200,
+      "left": -270,
+      "attrs": {
+        "value": "350"
+      }
+    },
+    {
+      "type": "wokwi-potentiometer",
+      "id": "voltagePot",
+      "top": 300,
+      "left": -270,
+      "attrs": {
+        "value": "700"
+      }
+    },
+    {
+      "type": "wokwi-ky-040",
+      "id": "encoder",
+      "top": -180,
+      "left": 240,
+      "attrs": {}
+    },
+    {
+      "type": "board-ssd1306",
+      "id": "oled",
+      "top": -170,
+      "left": -60,
+      "attrs": {
+        "i2cAddress": "0x3c"
+      }
+    },
+    {
+      "type": "wokwi-rgb-led",
+      "id": "rgb",
+      "top": 220,
+      "left": 250,
+      "attrs": {
+        "common": "cathode"
+      }
+    },
+    {
+      "type": "wokwi-buzzer",
+      "id": "buzzer",
+      "top": 330,
+      "left": 250,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-relay-module",
+      "id": "relay",
+      "top": 420,
+      "left": 250,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "faultBtn",
+      "top": 430,
+      "left": -250,
+      "attrs": {
+        "color": "red",
+        "label": "FAULT"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "resetBtn",
+      "top": 510,
+      "left": -250,
+      "attrs": {
+        "color": "green",
+        "label": "RESET"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "greenLed",
+      "top": 560,
+      "left": 0,
+      "attrs": {
+        "color": "green"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "yellowLed",
+      "top": 560,
+      "left": 90,
+      "attrs": {
+        "color": "yellow"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "redLed",
+      "top": 560,
+      "left": 180,
+      "attrs": {
+        "color": "red"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rg",
+      "top": 630,
+      "left": 0,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "ry",
+      "top": 630,
+      "left": 90,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rr",
+      "top": 630,
+      "left": 180,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    }
+  ],
+  "connections": [
+    [
+      "esp:3V3",
+      "imu:VCC",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "imu:GND",
+      "black",
+      []
+    ],
+    [
+      "esp:D21",
+      "imu:SDA",
+      "green",
+      []
+    ],
+    [
+      "esp:D22",
+      "imu:SCL",
+      "green",
+      []
+    ],
+    [
+      "esp:3V3",
+      "oled:VCC",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "oled:GND",
+      "black",
+      []
+    ],
+    [
+      "esp:D21",
+      "oled:SDA",
+      "green",
+      []
+    ],
+    [
+      "esp:D22",
+      "oled:SCL",
+      "green",
+      []
+    ],
+    [
+      "esp:3V3",
+      "temp:VCC",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "temp:GND",
+      "black",
+      []
+    ],
+    [
+      "esp:D4",
+      "temp:DATA",
+      "green",
+      []
+    ],
+    [
+      "temp:DATA",
+      "pullup:1",
+      "green",
+      []
+    ],
+    [
+      "pullup:2",
+      "esp:3V3",
+      "red",
+      []
+    ],
+    [
+      "esp:3V3",
+      "currentPot:VCC",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "currentPot:GND",
+      "black",
+      []
+    ],
+    [
+      "esp:D34",
+      "currentPot:SIG",
+      "green",
+      []
+    ],
+    [
+      "esp:3V3",
+      "voltagePot:VCC",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "voltagePot:GND",
+      "black",
+      []
+    ],
+    [
+      "esp:D35",
+      "voltagePot:SIG",
+      "green",
+      []
+    ],
+    [
+      "esp:3V3",
+      "encoder:+",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "encoder:-",
+      "black",
+      []
+    ],
+    [
+      "esp:D18",
+      "encoder:CLK",
+      "green",
+      []
+    ],
+    [
+      "esp:D19",
+      "encoder:DT",
+      "green",
+      []
+    ],
+    [
+      "esp:D25",
+      "rgb:R",
+      "red",
+      []
+    ],
+    [
+      "esp:D26",
+      "rgb:G",
+      "green",
+      []
+    ],
+    [
+      "esp:D27",
+      "rgb:B",
+      "blue",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "rgb:COM",
+      "black",
+      []
+    ],
+    [
+      "esp:D14",
+      "buzzer:1",
+      "purple",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "buzzer:2",
+      "black",
+      []
+    ],
+    [
+      "esp:D13",
+      "relay:IN",
+      "green",
+      []
+    ],
+    [
+      "esp:5V",
+      "relay:VCC",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "relay:GND",
+      "black",
+      []
+    ],
+    [
+      "esp:D32",
+      "faultBtn:1.l",
+      "green",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "faultBtn:2.l",
+      "black",
+      []
+    ],
+    [
+      "esp:D33",
+      "resetBtn:1.l",
+      "green",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "resetBtn:2.l",
+      "black",
+      []
+    ],
+    [
+      "esp:D16",
+      "greenLed:A",
+      "green",
+      []
+    ],
+    [
+      "greenLed:C",
+      "rg:1",
+      "green",
+      []
+    ],
+    [
+      "rg:2",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:D17",
+      "yellowLed:A",
+      "yellow",
+      []
+    ],
+    [
+      "yellowLed:C",
+      "ry:1",
+      "green",
+      []
+    ],
+    [
+      "ry:2",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:D23",
+      "redLed:A",
+      "red",
+      []
+    ],
+    [
+      "redLed:C",
+      "rr:1",
+      "green",
+      []
+    ],
+    [
+      "rr:2",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:TX0",
+      "$serialMonitor:RX",
+      "",
+      []
+    ],
+    [
+      "esp:RX0",
+      "$serialMonitor:TX",
+      "",
+      []
+    ]
+  ],
+  "dependencies": {}
+}

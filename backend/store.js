@@ -61,7 +61,8 @@ const defaultData = {
   devices: [
     { deviceId: 'ESP32-NODE-01', machineId: 'MTR-001', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 },
     { deviceId: 'ESP32-NODE-02', machineId: 'MTR-002', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 },
-    { deviceId: 'ESP32-NODE-03', machineId: 'MTR-003', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 }
+    { deviceId: 'ESP32-NODE-03', machineId: 'MTR-003', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 },
+    { deviceId: 'NTX-MOTOR-01', machineId: 'MTR-004', status: 'WAITING_FOR_DEVICE', lastSeenAt: null, connectionQuality: 0 }
   ],
   auditLogs: [],
   machines: [
@@ -109,6 +110,21 @@ const defaultData = {
       status: 'HEALTHY',
       healthScore: 91,
       rulHours: 760
+    },
+    {
+      id: 'MTR-004',
+      name: 'Wokwi ESP32 Motor Testbed',
+      type: 'Wokwi Virtual ESP32 + MPU6050 + DS18B20',
+      location: 'Wokwi Cloud / HIL Bench',
+      ratedRpm: 1450,
+      ratedCurrent: 8.0,
+      deviceId: 'NTX-MOTOR-01',
+      mode: 'SIMULATION',
+      faultInjection: 'normal',
+      safeguardTripped: false,
+      status: 'HEALTHY',
+      healthScore: 97,
+      rulHours: 1350
     }
   ],
   alerts: [
@@ -228,6 +244,19 @@ function ensureDb() {
       parsed.designs = JSON.parse(JSON.stringify(defaultData.designs));
     }
     if (!parsed.devices) parsed.devices = JSON.parse(JSON.stringify(defaultData.devices));
+    if (!parsed.devices.some((d) => d.deviceId === 'NTX-MOTOR-01')) {
+      parsed.devices.push({
+        deviceId: 'NTX-MOTOR-01',
+        machineId: 'MTR-004',
+        status: 'WAITING_FOR_DEVICE',
+        lastSeenAt: null,
+        connectionQuality: 0
+      });
+    }
+    if (Array.isArray(parsed.machines) && !parsed.machines.some((m) => m.deviceId === 'NTX-MOTOR-01')) {
+      const wokwiMachine = defaultData.machines.find((m) => m.deviceId === 'NTX-MOTOR-01');
+      if (wokwiMachine) parsed.machines.push(JSON.parse(JSON.stringify(wokwiMachine)));
+    }
     if (!parsed.auditLogs) parsed.auditLogs = [];
     if (!parsed.telemetryHistory) parsed.telemetryHistory = {};
     return parsed;

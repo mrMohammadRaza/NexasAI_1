@@ -113,5 +113,7 @@ export const api = {
   updateDesign: (id, data) => request(`/designs/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   duplicateDesign: (id) => request(`/designs/${id}/duplicate`, { method: 'POST' }),
   deleteDesign: (id) => request(`/designs/${id}`, { method: 'DELETE' }),
-  registerTwin: (id, data = {}) => request(`/designs/${id}/register-twin`, { method: 'POST', body: JSON.stringify(data) })
+  registerTwin: (id, data = {}) => request(`/designs/${id}/register-twin`, { method: 'POST', body: JSON.stringify(data) }),
+  getWokwiFiles: () => request('/wokwi/files'),
+  sendWokwiTelemetry: (payload) => request('/wokwi/telemetry', { method: 'POST', body: JSON.stringify(payload) })
 };

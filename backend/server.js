@@ -1,5 +1,7 @@
 require('dotenv').config();
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -323,6 +325,204 @@ app.post('/api/devices', requireAuth, requireRole('Admin', 'Super Admin', 'Relia
   db.devices.push(dev);
   recordAudit(db, saveDb, req.user, 'DEVICE_REGISTER', dev.deviceId);
   res.status(201).json(dev);
+});
+
+// ─── Wokwi ESP32 Simulation Integration Routes ────────────────────────────────
+const WOKWI_DIR = path.join(__dirname, '..', 'firmware', 'wokwi');
+const lastWokwiAlertAt = {};
+
+app.get('/api/wokwi/files', requireAuth, (req, res) => {
+  const fileNames = ['diagram.json', 'sketch.ino', 'libraries.txt', 'README.md', 'wokwi.toml'];
+  const files = {};
+  for (const name of fileNames) {
+    const filePath = path.join(WOKWI_DIR, name);
+    if (fs.existsSync(filePath)) {
+      files[name] = fs.readFileSync(filePath, 'utf8');
+    }
+  }
+  res.json({
+    deviceId: 'NTX-MOTOR-01',
+    defaultMachineId: 'MTR-004',
+    files
+  });
+});
+
+app.post('/api/wokwi/telemetry', requireAuth, (req, res) => {
+  const body = req.body || {};
+  const db = getDb();
+  const autoSwitchLive = body.autoSwitchLive !== false;
+
+  // Support either a single JSON payload or newline-delimited Wokwi Serial Monitor output
+  let records = [];
+  if (typeof body.lines === 'string') {
+    records = body.lines
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('{') && line.endsWith('}'))
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  } else if (Array.isArray(body.records)) {
+    records = body.records;
+  } else {
+    records = [body];
+  }
+
+  if (!records.length) {
+    return res.status(400).json({ error: 'No valid Wokwi JSON telemetry records found' });
+  }
+
+  const emittedPackets = [];
+  for (const rec of records) {
+    const deviceId = String(rec.deviceId || body.deviceId || 'NTX-MOTOR-01').trim();
+    const temp = Number(rec.temperatureC ?? rec.temperature);
+    const vib = Number(rec.vibrationMps2 ?? rec.vibration ?? rec.vibrationRms);
+    const current = Number(rec.currentA ?? rec.current);
+    const rpm = Number(rec.rpm ?? 0);
+    const voltage = Number(rec.voltageV ?? rec.voltage ?? 0);
+    const power = Number(rec.powerW ?? rec.power ?? (current * voltage));
+    const faultInjected = Boolean(rec.faultInjected);
+    const wokwiState = String(rec.state || 'NORMAL').toUpperCase();
+
+    if (
+      !Number.isFinite(temp) || temp < -55 || temp > 200 ||
+      !Number.isFinite(vib) || vib < 0 || vib > 100 ||
+      !Number.isFinite(current) || current < 0 || current > 500 ||
+      !Number.isFinite(rpm) || rpm < 0 || rpm > 30000
+    ) {
+      continue;
+    }
+
+    if (!db.devices) db.devices = [];
+    let dev = db.devices.find((d) => d.deviceId === deviceId);
+    if (!dev) {
+      dev = {
+        deviceId,
+        machineId: body.machineId || 'MTR-004',
+        status: 'ONLINE',
+        lastSeenAt: new Date().toISOString(),
+        connectionQuality: 100
+      };
+      db.devices.push(dev);
+    }
+    dev.status = 'ONLINE';
+    dev.lastSeenAt = new Date().toISOString();
+    dev.connectionQuality = 100;
+    dev.firmwareVersion = 'wokwi-esp32-v1';
+
+    const targetMachineId = body.machineId || rec.machineId || dev.machineId;
+    const machine = db.machines.find((m) => m.id === targetMachineId || m.deviceId === deviceId);
+    if (!machine) {
+      continue;
+    }
+
+    if (autoSwitchLive && machine.mode !== 'LIVE') {
+      machine.mode = 'LIVE';
+      io.emit('machine_updated', machine);
+    }
+
+    const iso = classifyISO10816(vib);
+    let severity = iso.severity;
+    let color = iso.color;
+    let faultType = 'Nominal Operation (Wokwi HIL)';
+
+    if (faultInjected || wokwiState === 'CRITICAL' || temp >= 80 || current >= 9.5 || vib >= 5.0) {
+      severity = 'CRITICAL';
+      color = 'red';
+      faultType = faultInjected
+        ? 'Wokwi Fault Button Triggered (Relay Tripped)'
+        : temp >= 80
+          ? 'Wokwi Thermal Overheat (>= 80°C)'
+          : current >= 9.5
+            ? 'Wokwi Overcurrent Trip (>= 9.5 A)'
+            : 'Wokwi High Vibration (>= 5.0 m/s²)';
+    } else if (wokwiState === 'WARNING' || temp >= 65 || current >= 8.0 || vib >= 2.5) {
+      if (severity === 'HEALTHY' || severity === 'ADVISORY') {
+        severity = 'WARNING';
+        color = 'amber';
+      }
+      faultType = temp >= 65
+        ? 'Wokwi Elevated Temperature (>= 65°C)'
+        : current >= 8.0
+          ? 'Wokwi Elevated Current (>= 8.0 A)'
+          : 'Wokwi Elevated Vibration (>= 2.5 m/s²)';
+    }
+
+    const healthScore = severity === 'CRITICAL' ? 28 : severity === 'WARNING' ? 62 : severity === 'ADVISORY' ? 80 : 97;
+    const anomalyScore = severity === 'CRITICAL' ? 0.92 : severity === 'WARNING' ? 0.64 : severity === 'ADVISORY' ? 0.35 : 0.08;
+
+    const packet = {
+      machineId: machine.id,
+      deviceId,
+      source: 'WOKWI_SIM',
+      timestamp: rec.timestamp || new Date().toISOString(),
+      mode: machine.mode,
+      dataQuality: 'OK',
+      rpm: Number(rpm.toFixed(1)),
+      vibrationRms: Number(vib.toFixed(3)),
+      kurtosis: faultInjected || severity === 'CRITICAL' ? 5.2 : 3.0,
+      crestFactor: faultInjected || severity === 'CRITICAL' ? 3.8 : 2.1,
+      temperature: Number(temp.toFixed(2)),
+      current: Number(current.toFixed(2)),
+      voltage: Number.isFinite(voltage) ? Number(voltage.toFixed(2)) : 0,
+      power: Number.isFinite(power) ? Number(power.toFixed(2)) : 0,
+      faultInjected,
+      relayClosed: severity !== 'CRITICAL',
+      buzzerActive: severity === 'CRITICAL',
+      wokwiState,
+      isoZone: iso.zone,
+      isoLabel: iso.label,
+      status: severity,
+      color,
+      anomalyScore,
+      faultType
+    };
+
+    machine.status = severity;
+    machine.healthScore = healthScore;
+    machine.safeguardTripped = severity === 'CRITICAL';
+    latestTelemetry[machine.id] = packet;
+    appendTelemetryHistory(machine.id, packet);
+    io.emit('telemetry', packet);
+    emittedPackets.push(packet);
+
+    if (severity === 'CRITICAL') {
+      const nowMs = Date.now();
+      if (!lastWokwiAlertAt[machine.id] || nowMs - lastWokwiAlertAt[machine.id] > 10000) {
+        lastWokwiAlertAt[machine.id] = nowMs;
+        const alert = {
+          id: `ALT-${nowMs.toString().slice(-5)}`,
+          machineId: machine.id,
+          machineName: machine.name,
+          severity: 'CRITICAL',
+          zone: iso.zone || 'Zone D',
+          sourceType: 'WOKWI_HIL',
+          message: `${faultType} [Temp: ${temp.toFixed(1)}°C, Vib: ${vib.toFixed(2)} m/s², Curr: ${current.toFixed(2)} A]`,
+          timestamp: new Date().toISOString(),
+          acknowledged: false
+        };
+        db.alerts.unshift(alert);
+        db.alerts = db.alerts.slice(0, 100);
+        io.emit('new_alert', alert);
+      }
+    }
+  }
+
+  if (!emittedPackets.length) {
+    return res.status(400).json({ error: 'All Wokwi telemetry records failed validation' });
+  }
+
+  saveDb();
+  res.json({
+    ok: true,
+    ingested: emittedPackets.length,
+    latest: emittedPackets[emittedPackets.length - 1]
+  });
 });
 
 // ─── Machine Fleet CRUD ───────────────────────────────────────────────────────

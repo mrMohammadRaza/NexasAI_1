@@ -16,6 +16,7 @@ import GlassCard from './components/common/GlassCard';
 
 const MotorTwin3D = lazy(() => import('./components/3d/MotorTwin3D'));
 const DesignStudio = lazy(() => import('./components/studio/DesignStudio'));
+const WokwiSimulator = lazy(() => import('./components/simulation/WokwiSimulator'));
 
 const NAV_GROUPS = [
   {
@@ -36,6 +37,7 @@ const NAV_GROUPS = [
     group: 'OPERATIONS',
     items: [
       { id: 'monitoring', label: 'Live Monitoring', icon: Activity },
+      { id: 'wokwi', label: 'Wokwi HIL Sim', icon: Cpu },
       { id: 'maintenance', label: 'Maintenance', icon: Wrench }
     ]
   },
@@ -931,6 +933,23 @@ export default function App() {
                     </div>
                     <TelemetryCharts history={history} dataSource={selectedMachine?.mode === 'LIVE' ? 'LIVE' : 'SIMULATED'} />
                   </div>
+                )}
+
+                {/* 4B. WOKWI ESP32 HIL SIMULATOR */}
+                {activeTab === 'wokwi' && (
+                  <Suspense fallback={<TwinLoader />}>
+                    <WokwiSimulator
+                      machines={machines}
+                      selectedMachineId={selectedMachine?.id}
+                      onMachineSynced={(machineId) => {
+                        if (machineId) setSelectedId(machineId);
+                      }}
+                      onOpenTwin={(machineId) => {
+                        if (machineId) setSelectedId(machineId);
+                        setActiveTab('twin');
+                      }}
+                    />
+                  </Suspense>
                 )}
 
                 {/* 5. ASSET EXPLORER / FLEET */}
