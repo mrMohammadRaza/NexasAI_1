@@ -129,6 +129,9 @@ async function resolveSessionFromCookieValue(rawCookie) {
   if (user.isActive === false) {
     return { disabled: true, user, session };
   }
+  if (user.isDemo && user.demoExpiresAt && new Date(user.demoExpiresAt).getTime() <= Date.now()) {
+    return { expiredDemo: true, user, session };
+  }
   return { disabled: false, user, session };
 }
 
@@ -144,6 +147,9 @@ async function requireAuth(req, res, next) {
     }
     if (resolved.disabled) {
       return res.status(403).json({ error: 'Application user account disabled.' });
+    }
+    if (resolved.expiredDemo) {
+      return res.status(401).json({ error: 'Demo account has expired.' });
     }
 
     // CSRF protection for state-changing requests authenticated via HttpOnly session cookie
@@ -172,6 +178,14 @@ async function verifySocketSession(cookieHeader) {
   const resolved = await resolveSessionFromCookieValue(rawCookie);
   if (!resolved || resolved.disabled) return null;
   return { user: sanitizeUser(resolved.user), session: resolved.session };
+}
+
+function requireNonDemo(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: 'Authentication required.' });
+  if (req.user.isDemo || req.user.provider === 'demo') {
+    return res.status(403).json({ error: 'Demo Environment: production infrastructure and security changes are disabled.' });
+  }
+  next();
 }
 
 function requireRole(...allowedRoles) {
@@ -219,6 +233,7 @@ module.exports = {
   resolveSessionFromCookieValue,
   verifySocketSession,
   requireAuth,
+  requireNonDemo,
   requireRole,
   sanitizeUser,
   recordAudit

@@ -124,7 +124,8 @@ async function createSession({ user, ttlMs = 8 * 60 * 60 * 1000 }) {
     userId: user.id,
     email: user.email,
     role: user.role,
-    provider: 'cloudflare-access',
+    provider: user.provider || 'cloudflare-access',
+    isDemo: Boolean(user.isDemo),
     csrfToken,
     expiresAt,
     revokedAt: null
@@ -173,7 +174,7 @@ async function revokeSessionById(sid) {
   }
 }
 
-async function recordLoginEvent({ userId = null, email, eventType, ipAddress = null, userAgent = null }) {
+async function recordLoginEvent({ userId = null, email, eventType, ipAddress = null, userAgent = null, provider = 'cloudflare-access' }) {
   const entry = {
     id: `LGN-${crypto.randomUUID().slice(0, 8)}`,
     userId,
@@ -181,7 +182,7 @@ async function recordLoginEvent({ userId = null, email, eventType, ipAddress = n
     eventType,
     ipAddress: ipAddress || null,
     userAgent: userAgent || null,
-    provider: 'cloudflare-access',
+    provider,
     createdAt: new Date().toISOString()
   };
   if (isMongoReady()) {
@@ -207,6 +208,44 @@ async function getLoginHistory({ userId, isAdmin, limit = 30 }) {
   return (isAdmin ? list : list.filter((e) => e.userId === userId)).slice(0, limit);
 }
 
+async function ensureDemoUserIfMissing({ email, name, role, passwordHash, demoExpiresAt = null }) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized || !passwordHash) return { created: false, reason: 'MISSING_CONFIG' };
+  const allowedDemoRoles = ['Admin', 'Reliability Engineer', 'Operator'];
+  const safeRole = allowedDemoRoles.includes(role) ? role : 'Operator';
+
+  const existing = await findUserByEmail(normalized);
+  if (existing) {
+    return { created: false, reason: 'ALREADY_EXISTS', user: existing };
+  }
+
+  const doc = {
+    id: `demo-${crypto.randomUUID().slice(0, 8)}`,
+    email: normalized,
+    name: String(name || normalized.split('@')[0]).trim(),
+    role: safeRole,
+    provider: 'demo',
+    cloudflareSubject: null,
+    isDemo: true,
+    passwordHash,
+    demoExpiresAt: demoExpiresAt ? new Date(demoExpiresAt) : null,
+    isActive: true,
+    lastLoginAt: null,
+    createdAt: new Date().toISOString()
+  };
+
+  if (isMongoReady()) {
+    const created = await models.User.create(doc);
+    return { created: true, user: created.toObject() };
+  }
+  assertDurableStoreAvailable();
+  const db = getDb();
+  if (!db.users) db.users = [];
+  db.users.push(doc);
+  saveDb();
+  return { created: true, user: doc };
+}
+
 module.exports = {
   isMongoReady,
   assertDurableStoreAvailable,
@@ -214,6 +253,7 @@ module.exports = {
   findUserById,
   listUsers,
   createViewerUser,
+  ensureDemoUserIfMissing,
   updateUserLoginMeta,
   updateUserRole,
   updateUserStatus,

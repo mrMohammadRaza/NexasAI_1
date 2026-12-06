@@ -55,6 +55,15 @@ export const api = {
     connectSocket();
     return data;
   },
+  demoLogin: async (email, password) => {
+    const data = await request('/auth/demo-login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    });
+    if (data?.csrfToken) setCsrfToken(data.csrfToken);
+    connectSocket();
+    return data;
+  },
   getMe: async () => {
     const data = await request('/auth/me');
     if (data?.csrfToken) setCsrfToken(data.csrfToken);

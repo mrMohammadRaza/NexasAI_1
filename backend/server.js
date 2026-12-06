@@ -7,6 +7,7 @@ const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+const bcrypt = require('bcryptjs');
 const mqtt = require('mqtt');
 const mongoose = require('mongoose');
 const { Server } = require('socket.io');
@@ -24,11 +25,13 @@ const {
   sanitizeInput,
   verifySocketSession,
   requireAuth,
+  requireNonDemo,
   requireRole,
   sanitizeUser,
   recordAudit
 } = require('./middleware/security');
 const { createCloudflareAccessVerifier } = require('./middleware/cloudflareAccess');
+const { seedDemoAccounts, getDemoDefinitionsFromEnv } = require('./seedDemoAccounts');
 const {
   findUserByEmail,
   listUsers,
@@ -75,6 +78,7 @@ app.use(sanitizeInput);
 
 const apiLimiter = rateLimit({ windowMs: 60 * 1000, max: 300, standardHeaders: true, legacyHeaders: false });
 const authLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
+const demoLoginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false });
 app.use('/api/', apiLimiter);
 app.use('/api/auth/', authLimiter);
 
@@ -88,6 +92,9 @@ if (process.env.MONGODB_URI) {
     .then(() => {
       dbMode = 'mongodb';
       console.log('[DB] Connected to MongoDB');
+      if (process.env.DEMO_LOGIN_ENABLED === 'true') {
+        seedDemoAccounts().catch(() => {});
+      }
     })
     .catch((err) => {
       dbMode = 'json-dev-fallback';
@@ -227,12 +234,83 @@ const cfAccess = createCloudflareAccessVerifier();
 app.locals.cfAccess = cfAccess;
 
 app.get('/api/auth/config', (req, res) => {
+  const demoLoginEnabled = process.env.DEMO_LOGIN_ENABLED === 'true';
+  const demoAccounts = demoLoginEnabled
+    ? getDemoDefinitionsFromEnv()
+        .filter((d) => d.passwordHash && d.passwordHash.startsWith('$2'))
+        .map((d) => ({ email: d.email, name: d.name, role: d.role }))
+    : [];
   res.json({
     provider: 'cloudflare-access',
     cloudflareAccessUrl: process.env.VITE_CLOUDFLARE_ACCESS_URL || process.env.CF_ACCESS_APP_URL || '',
     configured: Boolean(cfAccess.teamDomain && cfAccess.audience),
-    autoProvisionViewer: process.env.ALLOW_AUTO_PROVISION_VIEWER === 'true'
+    autoProvisionViewer: process.env.ALLOW_AUTO_PROVISION_VIEWER === 'true',
+    demoLoginEnabled,
+    demoAccounts
   });
+});
+
+app.post('/api/auth/demo-login', demoLoginLimiter, async (req, res) => {
+  try {
+    if (process.env.DEMO_LOGIN_ENABLED !== 'true') {
+      return res.status(403).json({ error: 'Demo login is currently disabled.' });
+    }
+    const { email, password } = req.body || {};
+    if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const remoteip = req.headers['cf-connecting-ip'] || req.ip;
+    const userAgent = req.headers['user-agent'] || null;
+
+    const user = await findUserByEmail(normalizedEmail);
+    if (!user || user.isDemo !== true || user.provider !== 'demo' || !user.passwordHash) {
+      await recordLoginEvent({ email: normalizedEmail, eventType: 'LOGIN_DENIED', ipAddress: remoteip, userAgent, provider: 'demo' });
+      return res.status(401).json({ error: 'Invalid demo credentials.' });
+    }
+    if (user.role === 'Super Admin') {
+      await recordLoginEvent({ userId: user.id, email: normalizedEmail, eventType: 'LOGIN_DENIED', ipAddress: remoteip, userAgent, provider: 'demo' });
+      return res.status(403).json({ error: 'Super Admin access is not permitted for demo accounts.' });
+    }
+    if (user.isActive === false) {
+      await recordLoginEvent({ userId: user.id, email: normalizedEmail, eventType: 'LOGIN_DENIED', ipAddress: remoteip, userAgent, provider: 'demo' });
+      return res.status(403).json({ error: 'Demo account is disabled.' });
+    }
+    if (user.demoExpiresAt && new Date(user.demoExpiresAt).getTime() <= Date.now()) {
+      await recordLoginEvent({ userId: user.id, email: normalizedEmail, eventType: 'LOGIN_DENIED', ipAddress: remoteip, userAgent, provider: 'demo' });
+      return res.status(401).json({ error: 'Demo account has expired.' });
+    }
+
+    const validPassword = bcrypt.compareSync(password, user.passwordHash);
+    if (!validPassword) {
+      await recordLoginEvent({ userId: user.id, email: normalizedEmail, eventType: 'LOGIN_DENIED', ipAddress: remoteip, userAgent, provider: 'demo' });
+      return res.status(401).json({ error: 'Invalid demo credentials.' });
+    }
+
+    const updatedUser = (await updateUserLoginMeta(user.id)) || user;
+    const session = await createSession({ user: updatedUser });
+    const signedCookie = signSessionId(session.sid);
+    res.cookie(SESSION_COOKIE_NAME, signedCookie, getCookieOptions());
+
+    await recordLoginEvent({
+      userId: updatedUser.id,
+      email: updatedUser.email,
+      eventType: 'LOGIN_SUCCESS',
+      ipAddress: remoteip,
+      userAgent,
+      provider: 'demo'
+    });
+    recordAudit(getDb(), saveDb, updatedUser, 'DEMO_LOGIN_SUCCESS', updatedUser.email, `Role: ${updatedUser.role}`);
+
+    res.json({
+      user: sanitizeUser(updatedUser),
+      csrfToken: session.csrfToken
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    res.status(status).json({ error: err.message || 'Demo login failed.' });
+  }
 });
 
 app.post('/api/auth/session', cfAccess.middleware, async (req, res) => {
@@ -305,7 +383,8 @@ app.post('/api/auth/logout', requireAuth, async (req, res) => {
     email: req.user.email,
     eventType: 'LOGOUT',
     ipAddress: req.headers['cf-connecting-ip'] || req.ip,
-    userAgent: req.headers['user-agent'] || null
+    userAgent: req.headers['user-agent'] || null,
+    provider: req.user.provider || 'cloudflare-access'
   });
   recordAudit(getDb(), saveDb, req.user, 'USER_LOGOUT', req.user.email);
   res.json({ success: true });
@@ -327,7 +406,7 @@ app.get('/api/users', requireAuth, requireRole('Admin', 'Super Admin'), async (r
   res.json(users.map(sanitizeUser));
 });
 
-app.patch('/api/users/:id/role', requireAuth, requireRole('Admin', 'Super Admin'), async (req, res) => {
+app.patch('/api/users/:id/role', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin'), async (req, res) => {
   const { role } = req.body || {};
   if (!ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role' });
   if (role === 'Super Admin' && req.user.role !== 'Super Admin') {
@@ -339,7 +418,7 @@ app.patch('/api/users/:id/role', requireAuth, requireRole('Admin', 'Super Admin'
   res.json(sanitizeUser(target));
 });
 
-app.patch('/api/users/:id/status', requireAuth, requireRole('Admin', 'Super Admin'), async (req, res) => {
+app.patch('/api/users/:id/status', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin'), async (req, res) => {
   const { isActive } = req.body || {};
   if (typeof isActive !== 'boolean') return res.status(400).json({ error: 'isActive boolean is required' });
   const target = await updateUserStatus(req.params.id, isActive);
@@ -371,7 +450,7 @@ app.get('/api/devices', requireAuth, (req, res) => {
   res.json(getDb().devices || []);
 });
 
-app.post('/api/devices', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/devices', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const { deviceId, machineId } = req.body || {};
   if (!deviceId) return res.status(400).json({ error: 'deviceId is required' });
   const db = getDb();
@@ -607,7 +686,7 @@ app.get('/api/machines', requireAuth, (req, res) => {
   res.json(enriched);
 });
 
-app.post('/api/machines', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/machines', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const { name, type, location, ratedRpm, ratedCurrent, deviceId } = req.body;
   if (!name) return res.status(400).json({ error: 'Machine name is required' });
@@ -633,7 +712,7 @@ app.post('/api/machines', requireAuth, requireRole('Admin', 'Super Admin', 'Reli
   res.status(201).json(newMachine);
 });
 
-app.patch('/api/machines/:id', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.patch('/api/machines/:id', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -643,7 +722,7 @@ app.patch('/api/machines/:id', requireAuth, requireRole('Admin', 'Super Admin', 
   res.json(machine);
 });
 
-app.delete('/api/machines/:id', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
+app.delete('/api/machines/:id', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin'), (req, res) => {
   const db = getDb();
   const idx = db.machines.findIndex((m) => m.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Machine not found' });
@@ -654,6 +733,9 @@ app.delete('/api/machines/:id', requireAuth, requireRole('Admin', 'Super Admin')
 
 // ─── Mode Switch, Fault Injection & Fail-Safe Latched Safeguard ───────────────
 app.post('/api/machines/:id/mode', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer', 'Operator'), (req, res) => {
+  if ((req.user?.isDemo || req.user?.provider === 'demo') && req.body?.mode === 'LIVE') {
+    return res.status(403).json({ error: 'Demo Environment: LIVE hardware mode is restricted.' });
+  }
   const db = getDb();
   const machine = db.machines.find((m) => m.id === req.params.id);
   if (!machine) return res.status(404).json({ error: 'Machine not found' });
@@ -943,7 +1025,7 @@ app.get('/api/reports/export', requireAuth, requireRole('Admin', 'Super Admin', 
 
 app.get('/api/settings', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => res.json({ ...getDb().settings, mqttConnected, dbMode }));
 
-app.put('/api/settings', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
+app.put('/api/settings', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin'), (req, res) => {
   const db = getDb();
   db.settings = { ...db.settings, ...req.body };
   recordAudit(db, saveDb, req.user, 'SETTINGS_UPDATE', 'system');
@@ -956,7 +1038,7 @@ app.get('/api/designs', requireAuth, (req, res) => {
   res.json(getDb().designs || []);
 });
 
-app.post('/api/designs', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/designs', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   if (!db.designs) db.designs = [];
   const body = req.body || {};
@@ -983,7 +1065,7 @@ app.post('/api/designs', requireAuth, requireRole('Admin', 'Super Admin', 'Relia
   res.status(201).json(design);
 });
 
-app.put('/api/designs/:id', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.put('/api/designs/:id', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const design = (db.designs || []).find((d) => d.id === req.params.id);
   if (!design) return res.status(404).json({ error: 'Design not found' });
@@ -995,7 +1077,7 @@ app.put('/api/designs/:id', requireAuth, requireRole('Admin', 'Super Admin', 'Re
   res.json(design);
 });
 
-app.post('/api/designs/:id/duplicate', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/designs/:id/duplicate', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const src = (db.designs || []).find((d) => d.id === req.params.id);
   if (!src) return res.status(404).json({ error: 'Design not found' });
@@ -1012,7 +1094,7 @@ app.post('/api/designs/:id/duplicate', requireAuth, requireRole('Admin', 'Super 
   res.status(201).json(copy);
 });
 
-app.delete('/api/designs/:id', requireAuth, requireRole('Admin', 'Super Admin'), (req, res) => {
+app.delete('/api/designs/:id', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin'), (req, res) => {
   const db = getDb();
   const idx = (db.designs || []).findIndex((d) => d.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Design not found' });
@@ -1021,7 +1103,7 @@ app.delete('/api/designs/:id', requireAuth, requireRole('Admin', 'Super Admin'),
   res.json({ deleted: removed.id });
 });
 
-app.post('/api/designs/:id/register-twin', requireAuth, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
+app.post('/api/designs/:id/register-twin', requireAuth, requireNonDemo, requireRole('Admin', 'Super Admin', 'Reliability Engineer'), (req, res) => {
   const db = getDb();
   const design = (db.designs || []).find((d) => d.id === req.params.id);
   if (!design) return res.status(404).json({ error: 'Design not found' });

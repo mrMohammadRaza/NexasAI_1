@@ -68,3 +68,38 @@ VITE_CLOUDFLARE_ACCESS_URL=https://<your-team-name>.cloudflareaccess.com/cdn-cgi
 5. Enter an authorized email, enter the Cloudflare Email OTP, and confirm redirect back to NexusTwin AI loads the dashboard.
 6. Verify `POST /api/auth/session` sets an `HttpOnly` `nexustwin_sid` cookie and `GET /api/auth/me` returns your application user & role.
 7. Verify unauthenticated `GET /api/machines` returns `401` and unauthorized emails receive `403`.
+
+---
+
+## Optional: Restricted Demo Account Login Setup
+
+For evaluator access without Cloudflare Email OTP, you can enable the restricted Demo Login (`POST /api/auth/demo-login`).
+
+### 1. Generate Secure bcrypt Password Hashes
+Run this command locally (never commit plaintext passwords or hashes to Git):
+
+```bash
+node -e "const b = require('bcryptjs'); console.log(b.hashSync('YourStrongDemoPassword!', 12));"
+```
+
+### 2. Configure Vercel Backend Environment Variables
+```env
+DEMO_LOGIN_ENABLED=true
+DEMO_ACCOUNTS_EXPIRES_AT=2026-12-31T23:59:59Z
+DEMO_ADMIN_EMAIL=demo.admin@nexustwin.ai
+DEMO_ADMIN_PASSWORD_HASH=<bcrypt-hash>
+DEMO_ENGINEER_EMAIL=demo.engineer@nexustwin.ai
+DEMO_ENGINEER_PASSWORD_HASH=<bcrypt-hash>
+DEMO_OPERATOR_EMAIL=demo.operator@nexustwin.ai
+DEMO_OPERATOR_PASSWORD_HASH=<bcrypt-hash>
+```
+
+### 3. Initialize Demo Accounts in MongoDB
+Run the idempotent seed script once against your production `MONGODB_URI`:
+
+```bash
+cd backend
+node seedDemoAccounts.js
+```
+
+> Demo accounts are marked `isDemo: true`, `provider: 'demo'`, cannot be `Super Admin`, and are blocked by `requireNonDemo` from modifying production machines, devices, security settings, user roles, or `LIVE` hardware mode.

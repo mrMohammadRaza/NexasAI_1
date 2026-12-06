@@ -5,7 +5,7 @@ import {
   FileBarChart2, Settings as SettingsIcon, ShieldAlert, RotateCcw,
   Zap, Thermometer, Gauge, Plus, Trash2, CheckCircle2, Download,
   Sliders, Radio, Menu, X, ArrowUpRight, Layers, Search,
-  ChevronLeft, ChevronRight, LogOut, Clock, ChevronDown, ShieldCheck
+  ChevronLeft, ChevronRight, LogOut, Clock, ChevronDown, ShieldCheck, Eye, EyeOff, KeyRound
 } from 'lucide-react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip
@@ -94,9 +94,14 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [syncError, setSyncError] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [loginMethod, setLoginMethod] = useState('cloudflare');
+  const [demoForm, setDemoForm] = useState({ email: '', password: '' });
+  const [showDemoPassword, setShowDemoPassword] = useState(false);
   const [authConfig, setAuthConfig] = useState({
     cloudflareAccessUrl: import.meta.env.VITE_CLOUDFLARE_ACCESS_URL || '',
-    configured: false
+    configured: false,
+    demoLoginEnabled: false,
+    demoAccounts: []
   });
   const [selectedComponent, setSelectedComponent] = useState('DRIVE_END_BEARING');
   const [authUser, setAuthUser] = useState(null);
@@ -401,16 +406,28 @@ export default function App() {
 
   if (!authUser) {
     const accessUrl = import.meta.env.VITE_CLOUDFLARE_ACCESS_URL || authConfig.cloudflareAccessUrl || '';
+    const demoAccountsList = authConfig.demoAccounts?.length
+      ? authConfig.demoAccounts
+      : [
+          { name: 'Demo Administrator', email: 'demo.admin@nexustwin.ai', role: 'Admin' },
+          { name: 'Demo Reliability Engineer', email: 'demo.engineer@nexustwin.ai', role: 'Reliability Engineer' },
+          { name: 'Demo Operator', email: 'demo.operator@nexustwin.ai', role: 'Operator' }
+        ];
+
+    const onAuthenticated = (user) => {
+      setAuthUser(user);
+      loadInitialData(user?.role);
+      if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(user?.role)) {
+        api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
+      }
+    };
+
     const handleSecureLogin = async () => {
       setLoginError('');
       setAuthSubmitting(true);
       try {
         const sess = await api.establishSession();
-        setAuthUser(sess.user);
-        loadInitialData(sess.user?.role);
-        if (['Admin', 'Super Admin', 'Reliability Engineer', 'Operator'].includes(sess.user?.role)) {
-          api.runWhatIf(whatIfParams).then(setWhatIfResult).catch(() => {});
-        }
+        onAuthenticated(sess.user);
       } catch (err) {
         if (err?.status === 403) {
           setLoginError(err.message);
@@ -425,10 +442,24 @@ export default function App() {
       }
     };
 
+    const handleDemoLogin = async (e) => {
+      e.preventDefault();
+      setLoginError('');
+      setAuthSubmitting(true);
+      try {
+        const res = await api.demoLogin(demoForm.email, demoForm.password);
+        onAuthenticated(res.user);
+      } catch (err) {
+        setLoginError(err?.message || 'Demo login failed.');
+      } finally {
+        setAuthSubmitting(false);
+      }
+    };
+
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F2EBDD] p-4">
-        <div className="skeuo-card w-full max-w-md rounded-2xl p-7 space-y-5">
-          <div className="flex items-center justify-between gap-3">
+        <div className="skeuo-card w-full max-w-lg rounded-2xl p-7 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3.5">
               <img src="/nexustwin-logo.svg" alt="NexusTwin AI" className="h-12 w-12 rounded-xl shadow" />
               <div>
@@ -441,9 +472,25 @@ export default function App() {
             </span>
           </div>
 
-          <div className="skeuo-panel-inset rounded-xl p-4 space-y-1.5">
-            <h2 className="font-display text-base font-bold text-[#33271F]">Secure Access Portal</h2>
-            <p className="text-xs text-[#50382C]">Sign in securely using Cloudflare Zero Trust.</p>
+          <div className="flex gap-1.5 rounded-xl p-1 skeuo-panel-inset text-xs">
+            <button
+              type="button"
+              onClick={() => { setLoginMethod('cloudflare'); setLoginError(''); }}
+              className={`flex-1 rounded-lg py-2 font-semibold transition ${
+                loginMethod === 'cloudflare' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
+              }`}
+            >
+              Option A: Secure Login
+            </button>
+            <button
+              type="button"
+              onClick={() => { setLoginMethod('demo'); setLoginError(''); }}
+              className={`flex-1 rounded-lg py-2 font-semibold transition ${
+                loginMethod === 'demo' ? 'bg-[#FFF9EE] text-[#33271F] shadow-sm border border-[#D8C9B4]' : 'text-[#897D70]'
+              }`}
+            >
+              Option B: Demo Login
+            </button>
           </div>
 
           {loginError && (
@@ -452,18 +499,103 @@ export default function App() {
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleSecureLogin}
-            disabled={authSubmitting}
-            className="skeuo-btn-primary w-full rounded-xl py-3 text-sm font-bold disabled:opacity-60"
-          >
-            {authSubmitting ? 'Verifying Cloudflare Access...' : 'Continue with Secure Login'}
-          </button>
+          {loginMethod === 'cloudflare' ? (
+            <div className="space-y-4">
+              <div className="skeuo-panel-inset rounded-xl p-4 space-y-1.5">
+                <h2 className="font-display text-base font-bold text-[#33271F]">Secure Access Portal</h2>
+                <p className="text-xs text-[#50382C]">Sign in securely using Cloudflare Zero Trust.</p>
+              </div>
 
-          <p className="text-center text-[11px] text-[#897D70]">
-            Identity verification protected by Cloudflare Access.
-          </p>
+              <button
+                type="button"
+                onClick={handleSecureLogin}
+                disabled={authSubmitting}
+                className="skeuo-btn-primary w-full rounded-xl py-3 text-sm font-bold disabled:opacity-60"
+              >
+                {authSubmitting ? 'Verifying Cloudflare Access...' : 'Continue with Secure Login'}
+              </button>
+
+              <p className="text-center text-[11px] text-[#897D70]">
+                Identity verification protected by Cloudflare Access.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between rounded-xl border border-amber-300/70 bg-amber-50/80 px-3.5 py-2 text-xs font-semibold text-amber-900">
+                <span className="flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-amber-700" />
+                  Demo Environment – Limited Permissions
+                </span>
+                <span className="text-[10px] uppercase tracking-wider text-amber-700">
+                  {authConfig.demoLoginEnabled ? 'Enabled' : 'Check Backend Env'}
+                </span>
+              </div>
+
+              <form onSubmit={handleDemoLogin} className="space-y-3">
+                <input
+                  type="email"
+                  placeholder="Demo Email (e.g. demo.engineer@nexustwin.ai)"
+                  value={demoForm.email}
+                  onChange={(e) => setDemoForm({ ...demoForm, email: e.target.value })}
+                  className="skeuo-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  required
+                />
+                <div className="relative">
+                  <input
+                    type={showDemoPassword ? 'text' : 'password'}
+                    placeholder="Demo Password"
+                    value={demoForm.password}
+                    onChange={(e) => setDemoForm({ ...demoForm, password: e.target.value })}
+                    className="skeuo-input w-full rounded-xl px-3.5 py-2.5 pr-10 text-sm"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDemoPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[#897D70] hover:text-[#33271F]"
+                    aria-label="Toggle demo password visibility"
+                  >
+                    {showDemoPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authSubmitting}
+                  className="skeuo-btn-primary w-full rounded-xl py-2.5 text-sm font-bold disabled:opacity-60"
+                >
+                  {authSubmitting ? 'Authenticating Demo Session...' : 'Sign In to Demo Environment'}
+                </button>
+              </form>
+
+              <div className="skeuo-panel-inset rounded-xl p-3 space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#50382C]">
+                  Demo Account Credentials (Select Role)
+                </div>
+                <div className="space-y-1.5">
+                  {demoAccountsList.map((acc) => (
+                    <div key={acc.email} className="flex items-center justify-between rounded-lg bg-[#FFF9EE]/80 px-2.5 py-1.5 text-[11px] border border-[#E5D7C6]">
+                      <div>
+                        <span className="font-bold text-[#33271F]">{acc.role}</span>
+                        <span className="mx-1.5 text-[#897D70]">•</span>
+                        <code className="text-[#50382C]">{acc.email}</code>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDemoForm((prev) => ({ ...prev, email: acc.email }))}
+                        className="font-bold text-[#9F742E] hover:underline"
+                      >
+                        Use Email
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-[#897D70]">
+                  Demo passwords are set by your administrator via environment variables. Demo accounts cannot alter production infrastructure or security settings.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -547,6 +679,14 @@ export default function App() {
 
                 <LiveClock />
 
+                {/* Demo Mode Role Indicator */}
+                {authUser?.isDemo && (
+                  <div className="hidden md:flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-900">
+                    <KeyRound className="h-3 w-3 text-amber-700" />
+                    <span>DEMO • {authUser.role}</span>
+                  </div>
+                )}
+
                 {/* Real Connection Status */}
                 <div className="skeuo-panel-inset flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold">
                   <span className={`h-2 w-2 rounded-full ${connectionBadge.dot}`} />
@@ -589,7 +729,6 @@ export default function App() {
                   onClick={async () => {
                     await api.logout();
                     setAuthUser(null);
-                    setAuthMode('login');
                     setLoginError('');
                   }}
                   className="skeuo-btn-secondary flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"

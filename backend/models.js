@@ -11,6 +11,9 @@ const userSchema = new mongoose.Schema({
   },
   provider: { type: String, default: 'cloudflare-access' },
   cloudflareSubject: { type: String, default: null },
+  isDemo: { type: Boolean, default: false },
+  passwordHash: { type: String, default: null },
+  demoExpiresAt: { type: Date, default: null },
   isActive: { type: Boolean, default: true },
   lastLoginAt: { type: Date, default: null }
 }, { timestamps: true });
@@ -21,6 +24,7 @@ const sessionSchema = new mongoose.Schema({
   email: { type: String, required: true, lowercase: true },
   role: { type: String, required: true },
   provider: { type: String, default: 'cloudflare-access' },
+  isDemo: { type: Boolean, default: false },
   csrfToken: { type: String, required: true },
   expiresAt: { type: Date, required: true, index: { expires: 0 } },
   revokedAt: { type: Date, default: null }
