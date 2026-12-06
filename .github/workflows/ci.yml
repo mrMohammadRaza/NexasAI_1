@@ -32,6 +32,9 @@ jobs:
       - name: Run isolated MQTT reliability tests
         working-directory: backend
         run: npm test
+      - name: Verify Vercel serverless startup and auth configuration
+        working-directory: backend
+        run: npm run test:serverless
 
   frontend:
     name: Frontend production build
