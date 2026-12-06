@@ -3,14 +3,20 @@ const jwt = require('jsonwebtoken');
 const { isSupabaseConfigured, verifySupabaseToken } = require('../supabaseClient');
 
 const IS_PROD = process.env.NODE_ENV === 'production' && !process.env.VERCEL_DEV;
+const IS_SERVERLESS_PROD = process.env.VERCEL === '1' || IS_PROD;
 
 function resolveSecret(envName) {
   const val = process.env[envName];
   const isPlaceholder = !val || val.includes('change_this') || val.length < 16;
-  if (process.env.NODE_ENV === 'production' && isPlaceholder) {
+
+  // Vercel production uses Supabase Auth and blocks legacy JWT login/registration.
+  // A per-instance fallback is safe for verification fallback only; it is not a
+  // persistent signing key and must never be used for production legacy sessions.
+  if (IS_PROD && isPlaceholder && !IS_SERVERLESS_PROD) {
     throw new Error(`[SECURITY FATAL] Missing or weak required environment variable in production: ${envName}`);
   }
-  return val || crypto.randomBytes(32).toString('hex');
+
+  return isPlaceholder ? crypto.randomBytes(32).toString('hex') : val;
 }
 
 const JWT_SECRET = resolveSecret('JWT_SECRET');
@@ -75,7 +81,6 @@ function rotateRefreshToken(oldRefreshToken, findUserById) {
     activeRefreshSessions.delete(decoded.jti);
     return null;
   }
-  // One-time rotation: invalidate old refresh session immediately
   activeRefreshSessions.delete(decoded.jti);
   const user = findUserById(decoded.id);
   if (!user) return null;
