@@ -46,3 +46,10 @@ For local development, the legacy demo accounts in README are available only whe
    - Environment variables: `VITE_API_URL=https://your-backend.onrender.com/api`, `VITE_WS_URL=https://your-backend.onrender.com`
 3. **Health Verification:**
    - Check `GET /api/health` → expect `{"status":"OK", ...}`.
+
+## Gemini AI Copilot Configuration
+
+The backend can optionally call Gemini for a grounded explanation of machine telemetry. Configure `GEMINI_API_KEY` as a **server-only** Vercel environment variable for Preview and Production. Do not use a `VITE_` or `NEXT_PUBLIC_` prefix for this key and never expose it in frontend code. Optionally set `GEMINI_MODEL` (default: `gemini-3.8-flash`).
+
+The Copilot keeps the deterministic telemetry/ISO diagnostics as its baseline and uses Gemini only to explain the supplied evidence. If the key is missing, Gemini is unavailable, or the response cannot be parsed, the endpoint falls back to the existing diagnostic. The AI Copilot is advisory and must not be used as a safety-rated machine-control system.
+
