@@ -3,7 +3,7 @@ const jwt = require('jsonwebtoken');
 const { isSupabaseConfigured, verifySupabaseToken } = require('../supabaseClient');
 
 const IS_PROD = process.env.NODE_ENV === 'production' && !process.env.VERCEL_DEV;
-const IS_SERVERLESS_PROD = process.env.VERCEL === '1' || IS_PROD;
+const IS_VERCEL_SERVERLESS = process.env.VERCEL === '1' || process.env.VERCEL === 'true';
 
 function resolveSecret(envName) {
   const val = process.env[envName];
@@ -12,7 +12,7 @@ function resolveSecret(envName) {
   // Vercel production uses Supabase Auth and blocks legacy JWT login/registration.
   // A per-instance fallback is safe for verification fallback only; it is not a
   // persistent signing key and must never be used for production legacy sessions.
-  if (IS_PROD && isPlaceholder && !IS_SERVERLESS_PROD) {
+  if (IS_PROD && isPlaceholder && !IS_VERCEL_SERVERLESS) {
     throw new Error(`[SECURITY FATAL] Missing or weak required environment variable in production: ${envName}`);
   }
 
