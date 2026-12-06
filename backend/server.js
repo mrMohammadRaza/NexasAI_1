@@ -36,6 +36,7 @@ const {
 } = require('./supabaseClient');
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const ALLOWED_ORIGINS = [
   ...(process.env.FRONTEND_ORIGINS || process.env.FRONTEND_ORIGIN || 'http://localhost:5173,http://localhost:80,http://localhost')
